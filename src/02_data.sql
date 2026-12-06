@@ -1,0 +1,13 @@
+-- ============================================================================
+-- Tệp: 02_data.sql
+-- Đề tài: DT25 – Báo cáo quản trị bằng Materialized View (Quản lý doanh thu bán hàng)
+-- Hệ quản trị: PostgreSQL 18
+-- Phụ trách chính: Tấn
+-- Mô tả: Nạp dữ liệu mẫu:
+--   - Bảng danh mục >= 20 dòng.
+--   - Bảng giao dịch >= 100.000 dòng (sinh bằng generate_series, phân bố đều
+--     theo thời gian, chi nhánh và trạng thái để phục vụ benchmark DT25).
+-- Lưu ý: Phụ thuộc vào 01_schema.sql.
+-- ============================================================================
+
+-- TODO (Tấn): Nạp dữ liệu danh mục và sinh >= 100.000 dòng giao dịch.

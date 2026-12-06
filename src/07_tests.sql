@@ -1,0 +1,20 @@
+-- ============================================================================
+-- Tệp: 07_tests.sql
+-- Đề tài: DT25 – Báo cáo quản trị bằng Materialized View (Quản lý doanh thu bán hàng)
+-- Hệ quản trị: PostgreSQL 18
+-- Phụ trách tổng hợp: Duy (tất cả thành viên đóng góp ca test cho đối tượng của mình)
+-- Mô tả: Kiểm thử toàn bộ thủ tục, hàm, trigger và kịch bản đo DT25.
+--   - Mỗi thủ tục, hàm, trigger có >= 2 ca kiểm thử: 1 ca hợp lệ + 1 ca vi phạm.
+--   - Ghi rõ trước mỗi ca: Tên đối tượng, Tác giả, Mô tả ca test, Kết quả mong đợi.
+-- Lưu ý khi chạy:
+--   - Các ca test gây lỗi cố ý (vi phạm) có thể bọc trong khối DO $$ ... EXCEPTION
+--     nếu cần chạy liền mạch từ đầu tới cuối bằng `psql -v ON_ERROR_STOP=1`.
+--   - Lệnh `CALL sp_lam_moi_bao_cao(...)` có REFRESH CONCURRENTLY phải chạy ở
+--     mức top-level (không nằm trong transaction block).
+-- ============================================================================
+
+-- TODO: Ghép các ca kiểm thử theo thứ tự:
+-- 1. Kiểm thử Thủ tục (Bảo, Huy)
+-- 2. Kiểm thử Hàm (Trường, Tài, Khanh)
+-- 3. Kiểm thử Trigger (Tấn, Duy)
+-- 4. Benchmark View thường vs Materialized View (Khanh)
