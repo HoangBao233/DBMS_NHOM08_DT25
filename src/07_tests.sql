@@ -174,5 +174,316 @@ BEGIN
 END;
 $$;
 
--- TODO (Duy): Bổ sung ca kiểm thử cho trg_cap_nhat_tong_tien_don và trg_chan_xoa_don_da_hoan_tat.
+-- ----------------------------------------------------------------------------
+-- Đối tượng: trg_cap_nhat_tong_tien_don (AFTER INSERT OR UPDATE OR DELETE trên chi_tiet_don_hang)
+-- Tác giả: Nguyễn Khánh Duy
+-- Ca kiểm thử 1 (Hợp lệ - INSERT, UPDATE, DELETE):
+--   - Lệnh chạy:
+--     1) INSERT 2 dòng chi tiết (SP1: sl=5, gia=100.000; SP2: sl=2, gia=200.000) cho khách hàng hạng 'vang' (chiết khấu 5%).
+--     2) UPDATE tăng số lượng SP1 từ 5 -> 8, rồi giảm từ 8 -> 3.
+--     3) DELETE dòng SP2, rồi DELETE tiếp dòng SP1.
+--   - Kết quả mong đợi:
+--     1) Sau INSERT: tam_tinh=900.000, chiet_khau=45.000, tong_tien=855.000; tồn kho SP1=15, SP2=8.
+--     2) Sau UPDATE 5->8: tam_tinh=1.200.000, chiet_khau=60.000, tong_tien=1.140.000; tồn kho SP1=12.
+--        Sau UPDATE 8->3: tam_tinh=700.000, chiet_khau=35.000, tong_tien=665.000; tồn kho SP1=17.
+--     3) Sau DELETE SP2: tam_tinh=300.000, chiet_khau=15.000, tong_tien=285.000; tồn kho SP2=10.
+--        Sau DELETE SP1: tam_tinh=0, chiet_khau=0, tong_tien=0; tồn kho SP1=20.
+--   - Kết quả thực tế: [PASS] Đã chạy thành công trên PostgreSQL 18; đồng bộ chính xác
+--     tam_tinh, chiet_khau, tong_tien và ton_kho qua cả INSERT, UPDATE (tăng/giảm) và DELETE.
+-- ----------------------------------------------------------------------------
+DO $$
+DECLARE
+    v_kh_id      INTEGER;
+    v_sp1_id     INTEGER;
+    v_sp2_id     INTEGER;
+    v_dh_id      BIGINT;
+    v_tam_tinh   NUMERIC(16, 2);
+    v_chiet_khau NUMERIC(16, 2);
+    v_tong_tien  NUMERIC(16, 2);
+    v_ton_sp1    INTEGER;
+    v_ton_sp2    INTEGER;
+BEGIN
+    UPDATE don_hang SET trang_thai = 'da_huy' WHERE ma_don_hang = 'TEST-DUY-01' AND trang_thai = 'hoan_tat';
+    DELETE FROM don_hang WHERE ma_don_hang = 'TEST-DUY-01';
+    DELETE FROM san_pham WHERE ma_san_pham IN ('SP-TEST-DUY-01', 'SP-TEST-DUY-02');
+    DELETE FROM khach_hang WHERE ma_khach_hang = 'KH-TEST-DUY-01';
+
+    INSERT INTO khach_hang (ma_khach_hang, ho_ten, so_dien_thoai, email, tinh_thanh, hang_khach_hang)
+    VALUES ('KH-TEST-DUY-01', 'Khach Hang Test Duy 01', '0999990001', 'test.duy01@dt25sales.vn', 'TP. Ho Chi Minh', 'vang')
+    RETURNING khach_hang_id INTO v_kh_id;
+
+    INSERT INTO san_pham (danh_muc_id, ma_san_pham, ten_san_pham, gia_von, don_gia, ton_kho, trang_thai)
+    VALUES (1, 'SP-TEST-DUY-01', 'San pham test Duy 01', 70000, 100000, 20, 'dang_ban')
+    RETURNING san_pham_id INTO v_sp1_id;
+
+    INSERT INTO san_pham (danh_muc_id, ma_san_pham, ten_san_pham, gia_von, don_gia, ton_kho, trang_thai)
+    VALUES (1, 'SP-TEST-DUY-02', 'San pham test Duy 02', 140000, 200000, 10, 'dang_ban')
+    RETURNING san_pham_id INTO v_sp2_id;
+
+    INSERT INTO don_hang (ma_don_hang, chi_nhanh_id, khach_hang_id, trang_thai, phuong_thuc_thanh_toan)
+    VALUES ('TEST-DUY-01', 1, v_kh_id, 'moi_tao', 'chuyen_khoan')
+    RETURNING don_hang_id INTO v_dh_id;
+
+    -- Bước 1: INSERT 2 chi tiết đơn hàng
+    INSERT INTO chi_tiet_don_hang (don_hang_id, san_pham_id, so_luong, don_gia_luc_ban)
+    VALUES
+        (v_dh_id, v_sp1_id, 5, 100000),
+        (v_dh_id, v_sp2_id, 2, 200000);
+
+    SELECT tam_tinh, chiet_khau, tong_tien INTO v_tam_tinh, v_chiet_khau, v_tong_tien
+    FROM don_hang WHERE don_hang_id = v_dh_id;
+    SELECT ton_kho INTO v_ton_sp1 FROM san_pham WHERE san_pham_id = v_sp1_id;
+    SELECT ton_kho INTO v_ton_sp2 FROM san_pham WHERE san_pham_id = v_sp2_id;
+
+    IF v_tam_tinh <> 900000 OR v_chiet_khau <> 45000 OR v_tong_tien <> 855000 OR v_ton_sp1 <> 15 OR v_ton_sp2 <> 8 THEN
+        RAISE EXCEPTION '[FAIL] Ca 1a trg_cap_nhat_tong_tien_don (INSERT): tam_tinh=%, ck=%, tong=%, ton1=%, ton2=%',
+            v_tam_tinh, v_chiet_khau, v_tong_tien, v_ton_sp1, v_ton_sp2;
+    END IF;
+
+    -- Bước 2: UPDATE tăng số lượng SP1 (5 -> 8)
+    UPDATE chi_tiet_don_hang SET so_luong = 8 WHERE don_hang_id = v_dh_id AND san_pham_id = v_sp1_id;
+
+    SELECT tam_tinh, chiet_khau, tong_tien INTO v_tam_tinh, v_chiet_khau, v_tong_tien
+    FROM don_hang WHERE don_hang_id = v_dh_id;
+    SELECT ton_kho INTO v_ton_sp1 FROM san_pham WHERE san_pham_id = v_sp1_id;
+
+    IF v_tam_tinh <> 1200000 OR v_chiet_khau <> 60000 OR v_tong_tien <> 1140000 OR v_ton_sp1 <> 12 THEN
+        RAISE EXCEPTION '[FAIL] Ca 1b trg_cap_nhat_tong_tien_don (UPDATE tang): tam_tinh=%, ck=%, tong=%, ton1=%',
+            v_tam_tinh, v_chiet_khau, v_tong_tien, v_ton_sp1;
+    END IF;
+
+    -- Bước 3: UPDATE giảm số lượng SP1 (8 -> 3)
+    UPDATE chi_tiet_don_hang SET so_luong = 3 WHERE don_hang_id = v_dh_id AND san_pham_id = v_sp1_id;
+
+    SELECT tam_tinh, chiet_khau, tong_tien INTO v_tam_tinh, v_chiet_khau, v_tong_tien
+    FROM don_hang WHERE don_hang_id = v_dh_id;
+    SELECT ton_kho INTO v_ton_sp1 FROM san_pham WHERE san_pham_id = v_sp1_id;
+
+    IF v_tam_tinh <> 700000 OR v_chiet_khau <> 35000 OR v_tong_tien <> 665000 OR v_ton_sp1 <> 17 THEN
+        RAISE EXCEPTION '[FAIL] Ca 1c trg_cap_nhat_tong_tien_don (UPDATE giam): tam_tinh=%, ck=%, tong=%, ton1=%',
+            v_tam_tinh, v_chiet_khau, v_tong_tien, v_ton_sp1;
+    END IF;
+
+    -- Bước 4: DELETE dòng SP2
+    DELETE FROM chi_tiet_don_hang WHERE don_hang_id = v_dh_id AND san_pham_id = v_sp2_id;
+
+    SELECT tam_tinh, chiet_khau, tong_tien INTO v_tam_tinh, v_chiet_khau, v_tong_tien
+    FROM don_hang WHERE don_hang_id = v_dh_id;
+    SELECT ton_kho INTO v_ton_sp2 FROM san_pham WHERE san_pham_id = v_sp2_id;
+
+    IF v_tam_tinh <> 300000 OR v_chiet_khau <> 15000 OR v_tong_tien <> 285000 OR v_ton_sp2 <> 10 THEN
+        RAISE EXCEPTION '[FAIL] Ca 1d trg_cap_nhat_tong_tien_don (DELETE SP2): tam_tinh=%, ck=%, tong=%, ton2=%',
+            v_tam_tinh, v_chiet_khau, v_tong_tien, v_ton_sp2;
+    END IF;
+
+    -- Bước 5: DELETE dòng SP1 còn lại
+    DELETE FROM chi_tiet_don_hang WHERE don_hang_id = v_dh_id AND san_pham_id = v_sp1_id;
+
+    SELECT tam_tinh, chiet_khau, tong_tien INTO v_tam_tinh, v_chiet_khau, v_tong_tien
+    FROM don_hang WHERE don_hang_id = v_dh_id;
+    SELECT ton_kho INTO v_ton_sp1 FROM san_pham WHERE san_pham_id = v_sp1_id;
+
+    IF v_tam_tinh <> 0 OR v_chiet_khau <> 0 OR v_tong_tien <> 0 OR v_ton_sp1 <> 20 THEN
+        RAISE EXCEPTION '[FAIL] Ca 1e trg_cap_nhat_tong_tien_don (DELETE het): tam_tinh=%, ck=%, tong=%, ton1=%',
+            v_tam_tinh, v_chiet_khau, v_tong_tien, v_ton_sp1;
+    END IF;
+
+    RAISE NOTICE '[PASS] Ca 1 (Hop le) trg_cap_nhat_tong_tien_don: INSERT, UPDATE tang/giam va DELETE dong bo chinh xac tong_tien va ton_kho.';
+
+    -- Dọn dữ liệu tạm
+    DELETE FROM don_hang WHERE don_hang_id = v_dh_id;
+    DELETE FROM san_pham WHERE san_pham_id IN (v_sp1_id, v_sp2_id);
+    DELETE FROM khach_hang WHERE khach_hang_id = v_kh_id;
+END;
+$$;
+
+-- ----------------------------------------------------------------------------
+-- Đối tượng: trg_cap_nhat_tong_tien_don (AFTER INSERT OR UPDATE OR DELETE trên chi_tiet_don_hang)
+-- Tác giả: Nguyễn Khánh Duy
+-- Ca kiểm thử 2 (Vi phạm - Bảo toàn tồn kho & tổng tiền khi thao tác bị từ chối):
+--   - Lệnh chạy:
+--     1) INSERT hợp lệ sl=2 với sản phẩm tồn kho=4 (khách hàng 'kim_cuong' 8% -> tong_tien=184.000, ton_kho=2).
+--     2) Thử UPDATE tăng sl=5 (vượt tồn kho còn lại=2) để kích hoạt lỗi R5/rollback.
+--   - Kết quả mong đợi: Lệnh UPDATE vi phạm bị chặn; sau rollback, ton_kho vẫn là 2,
+--     tam_tinh vẫn là 200.000 và tong_tien vẫn là 184.000 (không bị lệch dữ liệu).
+--   - Kết quả thực tế: [PASS] Đã chạy thành công trên PostgreSQL 18; thao tác UPDATE vượt tồn bị chặn
+--     và ton_kho, tam_tinh, tong_tien được bảo toàn sau rollback.
+-- ----------------------------------------------------------------------------
+DO $$
+DECLARE
+    v_kh_id      INTEGER;
+    v_sp_id      INTEGER;
+    v_dh_id      BIGINT;
+    v_bi_chan    BOOLEAN := FALSE;
+    v_ton_kho    INTEGER;
+    v_tam_tinh   NUMERIC(16, 2);
+    v_tong_tien  NUMERIC(16, 2);
+BEGIN
+    UPDATE don_hang SET trang_thai = 'da_huy' WHERE ma_don_hang = 'TEST-DUY-02' AND trang_thai = 'hoan_tat';
+    DELETE FROM don_hang WHERE ma_don_hang = 'TEST-DUY-02';
+    DELETE FROM san_pham WHERE ma_san_pham = 'SP-TEST-DUY-03';
+    DELETE FROM khach_hang WHERE ma_khach_hang = 'KH-TEST-DUY-02';
+
+    INSERT INTO khach_hang (ma_khach_hang, ho_ten, so_dien_thoai, email, tinh_thanh, hang_khach_hang)
+    VALUES ('KH-TEST-DUY-02', 'Khach Hang Test Duy 02', '0999990002', 'test.duy02@dt25sales.vn', 'Ha Noi', 'kim_cuong')
+    RETURNING khach_hang_id INTO v_kh_id;
+
+    INSERT INTO san_pham (danh_muc_id, ma_san_pham, ten_san_pham, gia_von, don_gia, ton_kho, trang_thai)
+    VALUES (1, 'SP-TEST-DUY-03', 'San pham test Duy 03', 70000, 100000, 4, 'dang_ban')
+    RETURNING san_pham_id INTO v_sp_id;
+
+    INSERT INTO don_hang (ma_don_hang, chi_nhanh_id, khach_hang_id, trang_thai, phuong_thuc_thanh_toan)
+    VALUES ('TEST-DUY-02', 1, v_kh_id, 'moi_tao', 'tien_mat')
+    RETURNING don_hang_id INTO v_dh_id;
+
+    -- Bước 1: INSERT hợp lệ sl = 2 (tồn 4 -> 2; tạm tính 200.000; CK 8% = 16.000; tổng = 184.000)
+    INSERT INTO chi_tiet_don_hang (don_hang_id, san_pham_id, so_luong, don_gia_luc_ban)
+    VALUES (v_dh_id, v_sp_id, 2, 100000);
+
+    -- Bước 2: Thử UPDATE vi phạm (sl 2 -> 5 vượt tồn còn lại 2)
+    BEGIN
+        UPDATE chi_tiet_don_hang
+        SET so_luong = 5
+        WHERE don_hang_id = v_dh_id AND san_pham_id = v_sp_id;
+    EXCEPTION
+        WHEN OTHERS THEN
+            v_bi_chan := TRUE;
+            RAISE NOTICE '[PASS] Ca 2a (Vi pham) da chan UPDATE vuot ton kho: %', SQLERRM;
+    END;
+
+    IF NOT v_bi_chan THEN
+        RAISE EXCEPTION '[FAIL] Ca 2 trg_cap_nhat_tong_tien_don: UPDATE vuot ton kho khong bi chan.';
+    END IF;
+
+    SELECT ton_kho INTO v_ton_kho FROM san_pham WHERE san_pham_id = v_sp_id;
+    SELECT tam_tinh, tong_tien INTO v_tam_tinh, v_tong_tien FROM don_hang WHERE don_hang_id = v_dh_id;
+
+    IF v_ton_kho <> 2 OR v_tam_tinh <> 200000 OR v_tong_tien <> 184000 THEN
+        RAISE EXCEPTION '[FAIL] Ca 2b trg_cap_nhat_tong_tien_don: Du lieu bi lech sau rollback (ton=%, tam_tinh=%, tong=%).',
+            v_ton_kho, v_tam_tinh, v_tong_tien;
+    END IF;
+
+    RAISE NOTICE '[PASS] Ca 2 (Vi pham) trg_cap_nhat_tong_tien_don: Ton kho (%) va tong_tien (%) duoc bao toan sau loi.',
+        v_ton_kho, v_tong_tien;
+
+    -- Dọn dữ liệu tạm
+    DELETE FROM don_hang WHERE don_hang_id = v_dh_id;
+    DELETE FROM san_pham WHERE san_pham_id = v_sp_id;
+    DELETE FROM khach_hang WHERE khach_hang_id = v_kh_id;
+END;
+$$;
+
+-- ----------------------------------------------------------------------------
+-- Đối tượng: trg_chan_xoa_don_da_hoan_tat (BEFORE DELETE trên don_hang)
+-- Tác giả: Nguyễn Khánh Duy
+-- Ca kiểm thử 1 (Hợp lệ):
+--   - Lệnh chạy:
+--     1) Tạo đơn hàng 'TEST-DUY-03A' (trang_thai='moi_tao') có chi tiết sl=3, sau đó DELETE đơn hàng.
+--     2) Tạo đơn hàng 'TEST-DUY-03B' (trang_thai='hoan_tat'), chuyển sang 'da_huy' rồi DELETE.
+--   - Kết quả mong đợi: Cả 2 đơn đều xóa thành công; khi xóa 'TEST-DUY-03A' có ON DELETE CASCADE
+--     tới chi_tiet_don_hang, tồn kho sản phẩm được hoàn trả đầy đủ về 10.
+--   - Kết quả thực tế: [PASS] Đã chạy thành công trên PostgreSQL 18; xóa đơn moi_tao/da_huy
+--     thành công và hoàn trả tồn kho qua ON DELETE CASCADE.
+-- ----------------------------------------------------------------------------
+DO $$
+DECLARE
+    v_sp_id   INTEGER;
+    v_dh_a_id BIGINT;
+    v_dh_b_id BIGINT;
+    v_ton_kho INTEGER;
+    v_dem     INTEGER;
+BEGIN
+    UPDATE don_hang SET trang_thai = 'da_huy' WHERE ma_don_hang IN ('TEST-DUY-03A', 'TEST-DUY-03B') AND trang_thai = 'hoan_tat';
+    DELETE FROM don_hang WHERE ma_don_hang IN ('TEST-DUY-03A', 'TEST-DUY-03B');
+    DELETE FROM san_pham WHERE ma_san_pham = 'SP-TEST-DUY-04';
+
+    INSERT INTO san_pham (danh_muc_id, ma_san_pham, ten_san_pham, gia_von, don_gia, ton_kho, trang_thai)
+    VALUES (1, 'SP-TEST-DUY-04', 'San pham test Duy 04', 80000, 120000, 10, 'dang_ban')
+    RETURNING san_pham_id INTO v_sp_id;
+
+    -- 1a: Xóa đơn 'moi_tao' có chi tiết (kiểm tra cả ON DELETE CASCADE + hoàn kho)
+    INSERT INTO don_hang (ma_don_hang, chi_nhanh_id, khach_hang_id, trang_thai, phuong_thuc_thanh_toan)
+    VALUES ('TEST-DUY-03A', 1, 1, 'moi_tao', 'tien_mat')
+    RETURNING don_hang_id INTO v_dh_a_id;
+
+    INSERT INTO chi_tiet_don_hang (don_hang_id, san_pham_id, so_luong, don_gia_luc_ban)
+    VALUES (v_dh_a_id, v_sp_id, 3, 120000);
+
+    DELETE FROM don_hang WHERE don_hang_id = v_dh_a_id;
+
+    SELECT ton_kho INTO v_ton_kho FROM san_pham WHERE san_pham_id = v_sp_id;
+    SELECT COUNT(*) INTO v_dem FROM don_hang WHERE don_hang_id = v_dh_a_id;
+
+    IF v_dem <> 0 OR v_ton_kho <> 10 THEN
+        RAISE EXCEPTION '[FAIL] Ca 1a trg_chan_xoa_don_da_hoan_tat: dem=%, ton_kho=%', v_dem, v_ton_kho;
+    END IF;
+
+    -- 1b: Đơn 'hoan_tat' chuyển sang 'da_huy' rồi xóa hợp lệ
+    INSERT INTO don_hang (ma_don_hang, chi_nhanh_id, khach_hang_id, trang_thai, phuong_thuc_thanh_toan)
+    VALUES ('TEST-DUY-03B', 1, 1, 'hoan_tat', 'tien_mat')
+    RETURNING don_hang_id INTO v_dh_b_id;
+
+    UPDATE don_hang SET trang_thai = 'da_huy' WHERE don_hang_id = v_dh_b_id;
+    DELETE FROM don_hang WHERE don_hang_id = v_dh_b_id;
+
+    SELECT COUNT(*) INTO v_dem FROM don_hang WHERE don_hang_id = v_dh_b_id;
+    IF v_dem <> 0 THEN
+        RAISE EXCEPTION '[FAIL] Ca 1b trg_chan_xoa_don_da_hoan_tat: Don da huy khong xoa duoc.';
+    END IF;
+
+    RAISE NOTICE '[PASS] Ca 1 (Hop le) trg_chan_xoa_don_da_hoan_tat: Xoa don moi_tao/da_huy thanh cong va hoan ton kho day du (%).', v_ton_kho;
+
+    -- Dọn dữ liệu tạm
+    DELETE FROM san_pham WHERE san_pham_id = v_sp_id;
+END;
+$$;
+
+-- ----------------------------------------------------------------------------
+-- Đối tượng: trg_chan_xoa_don_da_hoan_tat (BEFORE DELETE trên don_hang)
+-- Tác giả: Nguyễn Khánh Duy
+-- Ca kiểm thử 2 (Vi phạm):
+--   - Lệnh chạy: Tạo đơn hàng 'TEST-DUY-04' với trang_thai = 'hoan_tat' rồi thực hiện
+--     DELETE FROM don_hang WHERE don_hang_id = ...
+--   - Kết quả mong đợi: Trigger BEFORE DELETE dùng OLD chặn xóa cứng bằng RAISE EXCEPTION
+--     và đơn hàng 'TEST-DUY-04' vẫn tồn tại nguyên vẹn trong bảng don_hang.
+--   - Kết quả thực tế: [PASS] Đã chạy thành công trên PostgreSQL 18; xóa cứng đơn hoan_tat bị chặn
+--     bằng RAISE EXCEPTION và dữ liệu đơn hàng vẫn nguyên vẹn.
+-- ----------------------------------------------------------------------------
+DO $$
+DECLARE
+    v_dh_id   BIGINT;
+    v_bi_chan BOOLEAN := FALSE;
+    v_dem     INTEGER;
+BEGIN
+    UPDATE don_hang SET trang_thai = 'da_huy' WHERE ma_don_hang = 'TEST-DUY-04' AND trang_thai = 'hoan_tat';
+    DELETE FROM don_hang WHERE ma_don_hang = 'TEST-DUY-04';
+
+    INSERT INTO don_hang (ma_don_hang, chi_nhanh_id, khach_hang_id, trang_thai, phuong_thuc_thanh_toan)
+    VALUES ('TEST-DUY-04', 1, 1, 'hoan_tat', 'the')
+    RETURNING don_hang_id INTO v_dh_id;
+
+    BEGIN
+        DELETE FROM don_hang WHERE don_hang_id = v_dh_id;
+    EXCEPTION
+        WHEN OTHERS THEN
+            v_bi_chan := TRUE;
+            RAISE NOTICE '[PASS] Ca 2 (Vi pham) trg_chan_xoa_don_da_hoan_tat da chan xoa don hoan_tat: %', SQLERRM;
+    END;
+
+    IF NOT v_bi_chan THEN
+        RAISE EXCEPTION '[FAIL] Ca 2 trg_chan_xoa_don_da_hoan_tat: Trigger khong chan DELETE don hoan_tat.';
+    END IF;
+
+    SELECT COUNT(*) INTO v_dem FROM don_hang WHERE don_hang_id = v_dh_id;
+    IF v_dem <> 1 THEN
+        RAISE EXCEPTION '[FAIL] Ca 2 trg_chan_xoa_don_da_hoan_tat: Don hoan_tat bi mat sau khi chan.';
+    END IF;
+
+    -- Dọn dữ liệu tạm (chuyển sang da_huy trước khi xóa)
+    UPDATE don_hang SET trang_thai = 'da_huy' WHERE don_hang_id = v_dh_id;
+    DELETE FROM don_hang WHERE don_hang_id = v_dh_id;
+END;
+$$;
+
+-- TODO (Duy - Bước 4): Sau khi các thành viên hoàn tất 03, 04, 05, tổng hợp toàn bộ ca kiểm thử vào tệp này và chạy tuần tự 01 -> 07 trên CSDL trống.
 -- 4. Benchmark View thường vs Materialized View (Khanh)
