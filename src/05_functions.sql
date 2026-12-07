@@ -14,6 +14,62 @@
 
 -- TODO (Trường): Hàm 1 - fn_tinh_chiet_khau (vô hướng, IMMUTABLE)
 
+-- ============================================================================
+-- Hàm 1: fn_tinh_chiet_khau (Hàm vô hướng - IMMUTABLE)
+-- ============================================================================
+
+-- Tac gia: Bhling Trường
+-- Quy tac nghiep vu: R9
+-- Mo ta: Ham vo huong IMMUTABLE tinh so tien chiet khau (VND) dua tren tong tam tinh (bac gia tri don hang) va hang khach hang ('thuong', 'bac', 'vang', 'kim_cuong').
+CREATE OR REPLACE FUNCTION fn_tinh_chiet_khau(
+    p_tam_tinh        NUMERIC,
+    p_hang_khach_hang VARCHAR DEFAULT 'thuong'
+)
+RETURNS NUMERIC(16, 2)
+LANGUAGE plpgsql
+IMMUTABLE
+AS $$
+DECLARE
+    v_ty_le_hang NUMERIC(5, 4);
+    v_ty_le_bac  NUMERIC(5, 4);
+    v_tong_ty_le NUMERIC(5, 4);
+BEGIN
+    -- 1. Kiểm tra dữ liệu đầu vào hợp lệ
+    IF p_tam_tinh IS NULL OR p_tam_tinh < 0 THEN
+        RAISE EXCEPTION 'Gia tri tam tinh khong hop le (phai >= 0, nhan duoc: %).', p_tam_tinh;
+    END IF;
+
+    IF p_hang_khach_hang IS NULL OR p_hang_khach_hang NOT IN ('thuong', 'bac', 'vang', 'kim_cuong') THEN
+        RAISE EXCEPTION 'Hang khach hang "%" khong hop le (chi chap nhan: thuong, bac, vang, kim_cuong).',
+            p_hang_khach_hang;
+    END IF;
+
+    -- 2. Tỷ lệ chiết khấu cơ bản theo hạng khách hàng (khớp R3, 02_data.sql & R7)
+    v_ty_le_hang := CASE p_hang_khach_hang
+        WHEN 'kim_cuong' THEN 0.08
+        WHEN 'vang'      THEN 0.05
+        WHEN 'bac'       THEN 0.02
+        ELSE 0.00
+    END;
+
+    -- 3. Tỷ lệ chiết khấu cộng thêm theo bậc giá trị đơn hàng
+    IF p_tam_tinh >= 20000000 THEN
+        v_ty_le_bac := 0.03;
+    ELSIF p_tam_tinh >= 10000000 THEN
+        v_ty_le_bac := 0.02;
+    ELSIF p_tam_tinh >= 5000000 THEN
+        v_ty_le_bac := 0.01;
+    ELSE
+        v_ty_le_bac := 0.00;
+    END IF;
+
+    -- 4. Tổng tỷ lệ (giới hạn trần 15%) và làm tròn 2 chữ số thập phân
+    v_tong_ty_le := LEAST(0.15, v_ty_le_hang + v_ty_le_bac);
+
+    RETURN ROUND(p_tam_tinh * v_tong_ty_le, 2)::NUMERIC(16, 2);
+END;
+$$;
+
 -- TODO (Tài): Hàm 2 - fn_top_san_pham_theo_chi_nhanh (RETURNS TABLE, STABLE)
 
 -- ----------------------------------------------------------------------------

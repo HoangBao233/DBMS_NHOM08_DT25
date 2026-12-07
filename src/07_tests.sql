@@ -118,6 +118,168 @@ BEGIN
     END IF;
 END;
 $$;
+
+-- ----------------------------------------------------------------------------
+-- Đối tượng: fn_tinh_chiet_khau (Hàm vô hướng IMMUTABLE - R9)
+-- Tác giả: Bhling Trường
+-- Ca kiểm thử 1 (Hợp lệ):
+--   - Lệnh chạy: Gọi SELECT fn_tinh_chiet_khau(...) cho các mốc bậc giá trị và hạng:
+--     1) (0, 'thuong') -> 0.00
+--     2) (2000000) dùng mặc định 'thuong' -> 0.00
+--     3) (3000000, 'bac') [2% + 0% = 2%] -> 60000.00
+--     4) (5000000, 'vang') [5% + 1% = 6%] -> 300000.00
+--     5) (10000000, 'kim_cuong') [8% + 2% = 10%] -> 1000000.00
+--     6) (25000000, 'kim_cuong') [8% + 3% = 11%] -> 2750000.00
+--   - Kết quả mong đợi: Trả về chính xác số tiền chiết khấu theo từng bậc và hạng.
+--   - Kết quả thực tế: [PASS] Ca 1 (Hop le) fn_tinh_chiet_khau: 6 moc gia tri & hang khach hang deu chinh xac.
+-- ----------------------------------------------------------------------------
+DO $$
+DECLARE
+    v_kq NUMERIC(16, 2);
+BEGIN
+    v_kq := fn_tinh_chiet_khau(0, 'thuong');
+    IF v_kq <> 0.00 THEN
+        RAISE EXCEPTION '[FAIL] Ca 1a fn_tinh_chiet_khau(0, thuong): mong doi 0.00, thuc te %', v_kq;
+    END IF;
+
+    v_kq := fn_tinh_chiet_khau(2000000);
+    IF v_kq <> 0.00 THEN
+        RAISE EXCEPTION '[FAIL] Ca 1b fn_tinh_chiet_khau(2000000): mong doi 0.00, thuc te %', v_kq;
+    END IF;
+
+    v_kq := fn_tinh_chiet_khau(3000000, 'bac');
+    IF v_kq <> 60000.00 THEN
+        RAISE EXCEPTION '[FAIL] Ca 1c fn_tinh_chiet_khau(3000000, bac): mong doi 60000.00, thuc te %', v_kq;
+    END IF;
+
+    v_kq := fn_tinh_chiet_khau(5000000, 'vang');
+    IF v_kq <> 300000.00 THEN
+        RAISE EXCEPTION '[FAIL] Ca 1d fn_tinh_chiet_khau(5000000, vang): mong doi 300000.00, thuc te %', v_kq;
+    END IF;
+
+    v_kq := fn_tinh_chiet_khau(10000000, 'kim_cuong');
+    IF v_kq <> 1000000.00 THEN
+        RAISE EXCEPTION '[FAIL] Ca 1e fn_tinh_chiet_khau(10000000, kim_cuong): mong doi 1000000.00, thuc te %', v_kq;
+    END IF;
+
+    v_kq := fn_tinh_chiet_khau(25000000, 'kim_cuong');
+    IF v_kq <> 2750000.00 THEN
+        RAISE EXCEPTION '[FAIL] Ca 1f fn_tinh_chiet_khau(25000000, kim_cuong): mong doi 2750000.00, thuc te %', v_kq;
+    END IF;
+
+    RAISE NOTICE '[PASS] Ca 1 (Hop le) fn_tinh_chiet_khau: 6 moc gia tri & hang khach hang deu chinh xac.';
+END;
+$$;
+
+-- ----------------------------------------------------------------------------
+-- Đối tượng: fn_tinh_chiet_khau (Hàm vô hướng IMMUTABLE - R9)
+-- Tác giả: Bhling Trường
+-- Ca kiểm thử 2 (Vi phạm):
+--   - Lệnh chạy:
+--     (2a) fn_tinh_chiet_khau(-500000, 'vang') (tạm tính âm)
+--     (2b) fn_tinh_chiet_khau(NULL, 'bac') (tạm tính NULL)
+--     (2c) fn_tinh_chiet_khau(1000000, 'vip') (hạng khách hàng không tồn tại trong R3)
+--   - Kết quả mong đợi: Cả 3 lời gọi vi phạm đều ném lỗi bằng RAISE EXCEPTION.
+--   - Kết quả thực tế: [PASS] Ca 2a (Vi pham tam_tinh am) da bi chan: Gia tri tam tinh khong hop le (phai >= 0, nhan duoc: -500000).
+--   - Kết quả thực tế: [PASS] Ca 2b (Vi pham tam_tinh NULL) da bi chan: Gia tri tam tinh khong hop le (phai >= 0, nhan duoc: NULL).
+--   - Kết quả thực tế: [PASS] Ca 2c (Vi pham hang khach hang sai) da bi chan: Hang khach hang "vip" khong hop le (chi chap nhan: thuong, bac, vang, kim_cuong).
+-- ----------------------------------------------------------------------------
+DO $$
+DECLARE
+    v_bi_chan BOOLEAN;
+    v_kq      NUMERIC(16, 2);
+BEGIN
+    -- 2a: Tạm tính âm
+    v_bi_chan := FALSE;
+    BEGIN
+        v_kq := fn_tinh_chiet_khau(-500000, 'vang');
+    EXCEPTION
+        WHEN OTHERS THEN
+            v_bi_chan := TRUE;
+            RAISE NOTICE '[PASS] Ca 2a (Vi pham tam_tinh am) da bi chan: %', SQLERRM;
+    END;
+    IF NOT v_bi_chan THEN
+        RAISE EXCEPTION '[FAIL] Ca 2a: fn_tinh_chiet_khau khong chan p_tam_tinh < 0.';
+    END IF;
+
+    -- 2b: Tạm tính NULL
+    v_bi_chan := FALSE;
+    BEGIN
+        v_kq := fn_tinh_chiet_khau(NULL, 'bac');
+    EXCEPTION
+        WHEN OTHERS THEN
+            v_bi_chan := TRUE;
+            RAISE NOTICE '[PASS] Ca 2b (Vi pham tam_tinh NULL) da bi chan: %', SQLERRM;
+    END;
+    IF NOT v_bi_chan THEN
+        RAISE EXCEPTION '[FAIL] Ca 2b: fn_tinh_chiet_khau khong chan p_tam_tinh IS NULL.';
+    END IF;
+
+    -- 2c: Hạng khách hàng không hợp lệ
+    v_bi_chan := FALSE;
+    BEGIN
+        v_kq := fn_tinh_chiet_khau(1000000, 'vip');
+    EXCEPTION
+        WHEN OTHERS THEN
+            v_bi_chan := TRUE;
+            RAISE NOTICE '[PASS] Ca 2c (Vi pham hang khach hang sai) da bi chan: %', SQLERRM;
+    END;
+    IF NOT v_bi_chan THEN
+        RAISE EXCEPTION '[FAIL] Ca 2c: fn_tinh_chiet_khau khong chan hang khach hang khong hop le.';
+    END IF;
+END;
+$$;
+
+-- ----------------------------------------------------------------------------
+-- Đối tượng: v_doanh_thu_thang & mv_doanh_thu_thang (Cặp View/MV 1 - R10)
+-- Tác giả: Bhling Trường
+-- Ca kiểm thử đối soát:
+--   - Lệnh chạy: So sánh tổng số dòng, tổng doanh thu giữa v_doanh_thu_thang và
+--     mv_doanh_thu_thang; kiểm tra tồn tại UNIQUE INDEX ux_doanh_thu_thang.
+--   - Kết quả mong đợi: Số dòng và tổng doanh thu hai bên bằng nhau tuyệt đối;
+--     ux_doanh_thu_thang tồn tại là UNIQUE INDEX trên mv_doanh_thu_thang.
+--   - Kết quả thực tế: [PASS] Doi soat Cap 1 (v_doanh_thu_thang vs mv_doanh_thu_thang): 350 dong, tong doanh thu = 566447000000.00, ux_doanh_thu_thang hop le.
+-- ----------------------------------------------------------------------------
+DO $$
+DECLARE
+    v_dong_view BIGINT;
+    v_dong_mv   BIGINT;
+    v_dt_view   NUMERIC(18, 2);
+    v_dt_mv     NUMERIC(18, 2);
+    v_co_ux     BOOLEAN;
+BEGIN
+    SELECT COUNT(*), COALESCE(SUM(tong_doanh_thu), 0)
+    INTO v_dong_view, v_dt_view
+    FROM v_doanh_thu_thang;
+
+    SELECT COUNT(*), COALESCE(SUM(tong_doanh_thu), 0)
+    INTO v_dong_mv, v_dt_mv
+    FROM mv_doanh_thu_thang;
+
+    IF v_dong_view = 0 OR v_dong_view <> v_dong_mv OR v_dt_view <> v_dt_mv THEN
+        RAISE EXCEPTION '[FAIL] Doi soat v_doanh_thu_thang vs mv_doanh_thu_thang lech: view(%, %), mv(%, %).',
+            v_dong_view, v_dt_view, v_dong_mv, v_dt_mv;
+    END IF;
+
+    SELECT EXISTS (
+        SELECT 1
+        FROM pg_indexes
+        WHERE schemaname = 'public'
+          AND tablename = 'mv_doanh_thu_thang'
+          AND indexname = 'ux_doanh_thu_thang'
+          AND indexdef ILIKE 'CREATE UNIQUE INDEX%'
+          AND indexdef NOT ILIKE '% WHERE %'
+    ) INTO v_co_ux;
+
+    IF NOT v_co_ux THEN
+        RAISE EXCEPTION '[FAIL] Khong tim thay UNIQUE INDEX hop le ux_doanh_thu_thang cho REFRESH CONCURRENTLY.';
+    END IF;
+
+    RAISE NOTICE '[PASS] Doi soat Cap 1 (v_doanh_thu_thang vs mv_doanh_thu_thang): % dong, tong doanh thu = %, ux_doanh_thu_thang hop le.',
+        v_dong_mv, v_dt_mv;
+END;
+$$;
+
 -- 3. Kiểm thử Trigger (Tấn, Duy)
 
 -- ----------------------------------------------------------------------------
