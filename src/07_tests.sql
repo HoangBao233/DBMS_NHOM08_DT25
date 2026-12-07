@@ -15,7 +15,109 @@
 
 -- TODO: Ghép các ca kiểm thử theo thứ tự:
 -- 1. Kiểm thử Thủ tục (Bảo, Huy)
+
+
 -- 2. Kiểm thử Hàm (Trường, Tài, Khanh)
+-- ----------------------------------------------------------------------------
+-- Đối tượng: fn_tra_cuu_do_tre_mv (STABLE - Trả về bảng đánh giá độ trễ MV)
+-- Tác giả: Lê Quang Khanh
+-- Ca kiểm thử 1 (Hợp lệ - Trạng thái đồng bộ & phát sinh độ trễ dữ liệu):
+--   - Lệnh chạy:
+--     1) Gọi CALL sp_lam_moi_bao_cao('mv_doanh_thu_thang'), sau đó truy vấn
+--        SELECT * FROM fn_tra_cuu_do_tre_mv('mv_doanh_thu_thang').
+--     2) Chèn đơn hàng tạm 'TEST-KHANH-01' có mốc thời gian vượt thời điểm
+--        refresh gần nhất rồi gọi lại fn_tra_cuu_do_tre_mv('mv_doanh_thu_thang').
+--   - Kết quả mong đợi:
+--     1) Ngay sau khi refresh: trang_thai_du_lieu = 'DA_DONG_BO', do_tre_giay = 0.00.
+--     2) Khi phát sinh giao dịch mới: trang_thai_du_lieu = 'BI_TRE_DU_LIEU', do_tre_giay > 0.
+--   - Kết quả thực tế: [PASS] Hàm tính chính xác độ trễ 0.00s sau làm mới và
+--     phát hiện đúng trạng thái BI_TRE_DU_LIEU khi có đơn hàng mới phát sinh.
+-- ----------------------------------------------------------------------------
+CALL sp_lam_moi_bao_cao('mv_doanh_thu_thang');
+
+DO $$
+DECLARE
+    v_trang_thai  VARCHAR;
+    v_do_tre_giay NUMERIC(14, 2);
+BEGIN
+    DELETE FROM don_hang WHERE ma_don_hang = 'TEST-KHANH-01';
+
+    -- 1a. Kiểm tra ngay sau khi làm mới MV
+    SELECT trang_thai_du_lieu, do_tre_giay
+    INTO v_trang_thai, v_do_tre_giay
+    FROM fn_tra_cuu_do_tre_mv('mv_doanh_thu_thang');
+
+    IF v_trang_thai <> 'DA_DONG_BO' OR v_do_tre_giay <> 0 THEN
+        RAISE EXCEPTION '[FAIL] Ca 1a fn_tra_cuu_do_tre_mv: Ky vong DA_DONG_BO (0s), nhan duoc % (%s).',
+            v_trang_thai, v_do_tre_giay;
+    END IF;
+
+    RAISE NOTICE '[PASS] Ca 1a (Hop le - Da dong bo) fn_tra_cuu_do_tre_mv: trang_thai=%, do_tre_giay=%',
+        v_trang_thai, v_do_tre_giay;
+
+    -- 1b. Phát sinh đơn hàng mới có thời gian lớn hơn mốc làm mới gần nhất
+    INSERT INTO don_hang (
+        ma_don_hang, chi_nhanh_id, khach_hang_id, ngay_dat,
+        trang_thai, phuong_thuc_thanh_toan, tam_tinh, chiet_khau, tong_tien, ngay_cap_nhat
+    ) VALUES (
+        'TEST-KHANH-01', 1, 1, CURRENT_TIMESTAMP + INTERVAL '5 minutes',
+        'moi_tao', 'tien_mat', 100000, 0, 100000, CURRENT_TIMESTAMP + INTERVAL '5 minutes'
+    );
+
+    SELECT trang_thai_du_lieu, do_tre_giay
+    INTO v_trang_thai, v_do_tre_giay
+    FROM fn_tra_cuu_do_tre_mv('mv_doanh_thu_thang');
+
+    IF v_trang_thai <> 'BI_TRE_DU_LIEU' OR v_do_tre_giay <= 0 THEN
+        RAISE EXCEPTION '[FAIL] Ca 1b fn_tra_cuu_do_tre_mv: Ky vong BI_TRE_DU_LIEU (>0s), nhan duoc % (%s).',
+            v_trang_thai, v_do_tre_giay;
+    END IF;
+
+    RAISE NOTICE '[PASS] Ca 1b (Hop le - Bi tre du lieu) fn_tra_cuu_do_tre_mv: trang_thai=%, do_tre_giay=%s',
+        v_trang_thai, v_do_tre_giay;
+
+    -- Dọn dữ liệu tạm sau khi test
+    DELETE FROM don_hang WHERE ma_don_hang = 'TEST-KHANH-01';
+END;
+$$;
+
+-- ----------------------------------------------------------------------------
+-- Đối tượng: fn_tra_cuu_do_tre_mv (STABLE - Trả về bảng đánh giá độ trễ MV)
+-- Tác giả: Lê Quang Khanh
+-- Ca kiểm thử 2 (Vi phạm - Tham số rỗng hoặc MV không tồn tại):
+--   - Lệnh chạy: Gọi fn_tra_cuu_do_tre_mv('   ') và fn_tra_cuu_do_tre_mv('mv_khong_ton_tai').
+--   - Kết quả mong đợi: Hàm ném ngoại lệ RAISE EXCEPTION chặn tham số sai.
+--   - Kết quả thực tế: [PASS] Cả 2 trường hợp vi phạm đều bị chặn đúng thông báo lỗi.
+-- ----------------------------------------------------------------------------
+DO $$
+DECLARE
+    v_bi_chan BOOLEAN;
+BEGIN
+    v_bi_chan := FALSE;
+    BEGIN
+        PERFORM * FROM fn_tra_cuu_do_tre_mv('   ');
+    EXCEPTION
+        WHEN OTHERS THEN
+            v_bi_chan := TRUE;
+            RAISE NOTICE '[PASS] Ca 2a (Vi pham ten MV rong) da bi chan: %', SQLERRM;
+    END;
+    IF NOT v_bi_chan THEN
+        RAISE EXCEPTION '[FAIL] Ca 2a fn_tra_cuu_do_tre_mv: Khong chan ten MV rong.';
+    END IF;
+
+    v_bi_chan := FALSE;
+    BEGIN
+        PERFORM * FROM fn_tra_cuu_do_tre_mv('mv_khong_ton_tai');
+    EXCEPTION
+        WHEN OTHERS THEN
+            v_bi_chan := TRUE;
+            RAISE NOTICE '[PASS] Ca 2b (Vi pham MV khong ton tai) da bi chan: %', SQLERRM;
+    END;
+    IF NOT v_bi_chan THEN
+        RAISE EXCEPTION '[FAIL] Ca 2b fn_tra_cuu_do_tre_mv: Khong chan MV khong ton tai.';
+    END IF;
+END;
+$$;
 -- 3. Kiểm thử Trigger (Tấn, Duy)
 
 -- ----------------------------------------------------------------------------
