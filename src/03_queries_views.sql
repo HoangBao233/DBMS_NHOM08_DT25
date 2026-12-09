@@ -18,7 +18,171 @@
 
 -- TODO (Trường): 3 truy vấn nghiệp vụ (JOIN, GROUP BY/HAVING, CTE)
 
--- TODO (Tài): 3 truy vấn nghiệp vụ (truy vấn lồng, phép toán tập hợp)
+-- ============================================================================
+-- Truy vấn 4 (Tài - Truy vấn lồng):
+-- Mục tiêu: Tìm các sản phẩm đang bán có doanh thu hoàn tất cao hơn mức doanh
+--           thu trung bình của các sản phẩm thuộc cùng danh mục, kèm tỷ lệ đóng
+--           góp doanh thu trong danh mục đó.
+-- Kỹ thuật: Truy vấn lồng tương quan (correlated subquery) + truy vấn lồng
+--           trong FROM/SELECT + JOIN + GROUP BY.
+-- ============================================================================
+-- Tac gia: Tai
+-- Quy tac nghiep vu: R2, R4, R6, R10
+SELECT
+    dm.ma_danh_muc,
+    dm.ten_danh_muc,
+    sp.ma_san_pham,
+    sp.ten_san_pham,
+    SUM(ct.so_luong) AS tong_so_luong_ban,
+    SUM(ct.thanh_tien)::NUMERIC(18, 2) AS doanh_thu_san_pham,
+    ROUND(
+        SUM(ct.thanh_tien) * 100.0 / NULLIF(
+            (
+                SELECT SUM(ct_dm.thanh_tien)
+                FROM chi_tiet_don_hang ct_dm
+                JOIN don_hang dh_dm
+                    ON dh_dm.don_hang_id = ct_dm.don_hang_id
+                JOIN san_pham sp_dm
+                    ON sp_dm.san_pham_id = ct_dm.san_pham_id
+                WHERE dh_dm.trang_thai = 'hoan_tat'
+                  AND sp_dm.danh_muc_id = sp.danh_muc_id
+            ),
+            0
+        ),
+        2
+    ) AS ty_le_dong_gop_danh_muc_pct
+FROM san_pham sp
+JOIN danh_muc dm
+    ON dm.danh_muc_id = sp.danh_muc_id
+JOIN chi_tiet_don_hang ct
+    ON ct.san_pham_id = sp.san_pham_id
+JOIN don_hang dh
+    ON dh.don_hang_id = ct.don_hang_id
+WHERE sp.trang_thai = 'dang_ban'
+  AND dh.trang_thai = 'hoan_tat'
+GROUP BY
+    sp.danh_muc_id,
+    dm.ma_danh_muc,
+    dm.ten_danh_muc,
+    sp.san_pham_id,
+    sp.ma_san_pham,
+    sp.ten_san_pham
+HAVING SUM(ct.thanh_tien) > (
+    SELECT AVG(dt_cung_dm.doanh_thu_sp)
+    FROM (
+        SELECT
+            sp_sub.san_pham_id,
+            SUM(ct_sub.thanh_tien) AS doanh_thu_sp
+        FROM san_pham sp_sub
+        JOIN chi_tiet_don_hang ct_sub
+            ON ct_sub.san_pham_id = sp_sub.san_pham_id
+        JOIN don_hang dh_sub
+            ON dh_sub.don_hang_id = ct_sub.don_hang_id
+        WHERE sp_sub.danh_muc_id = sp.danh_muc_id
+          AND dh_sub.trang_thai = 'hoan_tat'
+        GROUP BY sp_sub.san_pham_id
+    ) AS dt_cung_dm
+)
+ORDER BY dm.ma_danh_muc, doanh_thu_san_pham DESC;
+
+-- ============================================================================
+-- Truy vấn 5 (Tài - Phép toán tập hợp EXCEPT + truy vấn lồng):
+-- Mục tiêu: Tìm các khách hàng hạng 'vang' hoặc 'kim_cuong' đang hoạt động
+--           đã từng hoàn tất đơn hàng trong năm 2025 nhưng chưa phát sinh đơn
+--           hoàn tất nào trong Quý 4/2026 (01/10/2026 - 31/12/2026) để chăm sóc
+--           giữ chân khách hàng.
+-- Kỹ thuật: Phép trừ tập hợp (EXCEPT) kết hợp truy vấn lồng (IN).
+-- ============================================================================
+-- Tac gia: Tai
+-- Quy tac nghiep vu: R3, R4, R10
+SELECT
+    kh.khach_hang_id,
+    kh.ma_khach_hang,
+    kh.ho_ten,
+    kh.hang_khach_hang,
+    kh.tinh_thanh,
+    kh.so_dien_thoai
+FROM khach_hang kh
+WHERE kh.trang_thai = 'hoat_dong'
+  AND kh.hang_khach_hang IN ('vang', 'kim_cuong')
+  AND kh.khach_hang_id IN (
+      SELECT DISTINCT dh1.khach_hang_id
+      FROM don_hang dh1
+      WHERE dh1.trang_thai = 'hoan_tat'
+        AND dh1.ngay_dat >= TIMESTAMPTZ '2025-01-01 00:00:00+07'
+        AND dh1.ngay_dat <  TIMESTAMPTZ '2026-01-01 00:00:00+07'
+      EXCEPT
+      SELECT DISTINCT dh2.khach_hang_id
+      FROM don_hang dh2
+      WHERE dh2.trang_thai = 'hoan_tat'
+        AND dh2.ngay_dat >= TIMESTAMPTZ '2026-10-01 00:00:00+07'
+        AND dh2.ngay_dat <  TIMESTAMPTZ '2027-01-01 00:00:00+07'
+  )
+ORDER BY kh.hang_khach_hang DESC, kh.ma_khach_hang
+LIMIT 30;
+
+-- ============================================================================
+-- Truy vấn 6 (Tài - Phép toán tập hợp INTERSECT & UNION ALL):
+-- Mục tiêu: Xác định các sản phẩm bán chạy đồng đều ở cả 3 miền (có doanh thu
+--           hoàn tất >= 500.000.000 VNĐ tại mỗi miền Bắc, Trung, Nam), đồng thời
+--           liệt kê bảng tổng hợp kết hợp các sản phẩm trọng tâm đó với nhóm
+--           sản phẩm cần kiểm tra tồn kho thấp (ton_kho < 300) bằng UNION ALL.
+-- Kỹ thuật: Phép giao tập hợp (INTERSECT) trong truy vấn lồng + UNION ALL.
+-- ============================================================================
+-- Tac gia: Tai
+-- Quy tac nghiep vu: R2, R4, R6, R10
+(
+    SELECT
+        'Ban chay ca 3 mien'::VARCHAR(40) AS nhom_canh_bao,
+        sp.san_pham_id,
+        sp.ma_san_pham,
+        sp.ten_san_pham,
+        sp.ton_kho,
+        sp.don_gia
+    FROM san_pham sp
+    WHERE sp.san_pham_id IN (
+        SELECT ct.san_pham_id
+        FROM chi_tiet_don_hang ct
+        JOIN don_hang dh ON dh.don_hang_id = ct.don_hang_id
+        JOIN chi_nhanh cn ON cn.chi_nhanh_id = dh.chi_nhanh_id
+        WHERE dh.trang_thai = 'hoan_tat' AND cn.khu_vuc = 'Mien Bac'
+        GROUP BY ct.san_pham_id
+        HAVING SUM(ct.thanh_tien) >= 500000000
+        INTERSECT
+        SELECT ct.san_pham_id
+        FROM chi_tiet_don_hang ct
+        JOIN don_hang dh ON dh.don_hang_id = ct.don_hang_id
+        JOIN chi_nhanh cn ON cn.chi_nhanh_id = dh.chi_nhanh_id
+        WHERE dh.trang_thai = 'hoan_tat' AND cn.khu_vuc = 'Mien Trung'
+        GROUP BY ct.san_pham_id
+        HAVING SUM(ct.thanh_tien) >= 500000000
+        INTERSECT
+        SELECT ct.san_pham_id
+        FROM chi_tiet_don_hang ct
+        JOIN don_hang dh ON dh.don_hang_id = ct.don_hang_id
+        JOIN chi_nhanh cn ON cn.chi_nhanh_id = dh.chi_nhanh_id
+        WHERE dh.trang_thai = 'hoan_tat' AND cn.khu_vuc = 'Mien Nam'
+        GROUP BY ct.san_pham_id
+        HAVING SUM(ct.thanh_tien) >= 500000000
+    )
+    ORDER BY sp.ma_san_pham
+    LIMIT 15
+)
+UNION ALL
+(
+    SELECT
+        'Ton kho thap (< 300)'::VARCHAR(40) AS nhom_canh_bao,
+        sp.san_pham_id,
+        sp.ma_san_pham,
+        sp.ten_san_pham,
+        sp.ton_kho,
+        sp.don_gia
+    FROM san_pham sp
+    WHERE sp.trang_thai = 'dang_ban'
+      AND sp.ton_kho < 300
+    ORDER BY sp.ton_kho ASC, sp.ma_san_pham
+    LIMIT 15
+);
 
 -- ----------------------------------------------------------------------------
 -- PHẦN B: 3 CẶP VIEW THƯỜNG & MATERIALIZED VIEW + UNIQUE INDEX
@@ -26,6 +190,119 @@
 
 -- TODO (Trường): Cặp 1 - v_doanh_thu_thang & mv_doanh_thu_thang + ux_doanh_thu_thang
 
--- TODO (Tài): Cặp 2 - v_hieu_suat_san_pham & mv_hieu_suat_san_pham + ux_hieu_suat_san_pham
+-- ============================================================================
+-- Cặp 2 (Tài): Hiệu suất bán hàng theo sản phẩm
+--   - v_hieu_suat_san_pham  (View thường)
+--   - mv_hieu_suat_san_pham (Materialized View)
+--   - ux_hieu_suat_san_pham (UNIQUE INDEX hỗ trợ REFRESH CONCURRENTLY)
+-- ============================================================================
+
+-- Tac gia: Tai
+-- Quy tac nghiep vu: R2, R4, R6, R10
+-- Mo ta: View thuong tong hop hieu suat ban hang theo tung san pham (so don hoan tat, tong so luong ban, doanh thu gop, tong gia von, loi nhuan gop, ty suat loi nhuan % va lan ban gan nhat).
+CREATE OR REPLACE VIEW v_hieu_suat_san_pham AS
+SELECT
+    sp.san_pham_id,
+    sp.ma_san_pham,
+    sp.ten_san_pham,
+    dm.danh_muc_id,
+    dm.ten_danh_muc,
+    sp.don_vi_tinh,
+    sp.gia_von,
+    sp.don_gia,
+    sp.ton_kho,
+    sp.trang_thai,
+    COUNT(DISTINCT dh.don_hang_id) FILTER (WHERE dh.trang_thai = 'hoan_tat')::INTEGER AS so_don_hoan_tat,
+    COALESCE(SUM(ct.so_luong) FILTER (WHERE dh.trang_thai = 'hoan_tat'), 0)::BIGINT AS tong_so_luong_ban,
+    COALESCE(SUM(ct.thanh_tien) FILTER (WHERE dh.trang_thai = 'hoan_tat'), 0)::NUMERIC(18, 2) AS doanh_thu_gop,
+    COALESCE(SUM(ct.so_luong * sp.gia_von) FILTER (WHERE dh.trang_thai = 'hoan_tat'), 0)::NUMERIC(18, 2) AS tong_gia_von,
+    COALESCE(SUM(ct.thanh_tien - (ct.so_luong * sp.gia_von)) FILTER (WHERE dh.trang_thai = 'hoan_tat'), 0)::NUMERIC(18, 2) AS loi_nhuan_gop,
+    CASE
+        WHEN COALESCE(SUM(ct.thanh_tien) FILTER (WHERE dh.trang_thai = 'hoan_tat'), 0) > 0
+            THEN ROUND(
+                COALESCE(SUM(ct.thanh_tien - (ct.so_luong * sp.gia_von)) FILTER (WHERE dh.trang_thai = 'hoan_tat'), 0)
+                * 100.0
+                / SUM(ct.thanh_tien) FILTER (WHERE dh.trang_thai = 'hoan_tat'),
+                2
+            )
+        ELSE 0::NUMERIC(6, 2)
+    END AS ty_suat_loi_nhuan_pct,
+    MAX(dh.ngay_dat) FILTER (WHERE dh.trang_thai = 'hoan_tat') AS lan_ban_gan_nhat
+FROM san_pham sp
+JOIN danh_muc dm
+    ON dm.danh_muc_id = sp.danh_muc_id
+LEFT JOIN chi_tiet_don_hang ct
+    ON ct.san_pham_id = sp.san_pham_id
+LEFT JOIN don_hang dh
+    ON dh.don_hang_id = ct.don_hang_id
+GROUP BY
+    sp.san_pham_id,
+    sp.ma_san_pham,
+    sp.ten_san_pham,
+    dm.danh_muc_id,
+    dm.ten_danh_muc,
+    sp.don_vi_tinh,
+    sp.gia_von,
+    sp.don_gia,
+    sp.ton_kho,
+    sp.trang_thai;
+
+DROP MATERIALIZED VIEW IF EXISTS mv_hieu_suat_san_pham;
+
+-- Tac gia: Tai
+-- Quy tac nghiep vu: R2, R4, R6, R10
+-- Mo ta: Materialized View tong hop hieu suat san pham tuong ung voi v_hieu_suat_san_pham nham tang toc truy van bao cao quan tri.
+CREATE MATERIALIZED VIEW mv_hieu_suat_san_pham AS
+SELECT
+    sp.san_pham_id,
+    sp.ma_san_pham,
+    sp.ten_san_pham,
+    dm.danh_muc_id,
+    dm.ten_danh_muc,
+    sp.don_vi_tinh,
+    sp.gia_von,
+    sp.don_gia,
+    sp.ton_kho,
+    sp.trang_thai,
+    COUNT(DISTINCT dh.don_hang_id) FILTER (WHERE dh.trang_thai = 'hoan_tat')::INTEGER AS so_don_hoan_tat,
+    COALESCE(SUM(ct.so_luong) FILTER (WHERE dh.trang_thai = 'hoan_tat'), 0)::BIGINT AS tong_so_luong_ban,
+    COALESCE(SUM(ct.thanh_tien) FILTER (WHERE dh.trang_thai = 'hoan_tat'), 0)::NUMERIC(18, 2) AS doanh_thu_gop,
+    COALESCE(SUM(ct.so_luong * sp.gia_von) FILTER (WHERE dh.trang_thai = 'hoan_tat'), 0)::NUMERIC(18, 2) AS tong_gia_von,
+    COALESCE(SUM(ct.thanh_tien - (ct.so_luong * sp.gia_von)) FILTER (WHERE dh.trang_thai = 'hoan_tat'), 0)::NUMERIC(18, 2) AS loi_nhuan_gop,
+    CASE
+        WHEN COALESCE(SUM(ct.thanh_tien) FILTER (WHERE dh.trang_thai = 'hoan_tat'), 0) > 0
+            THEN ROUND(
+                COALESCE(SUM(ct.thanh_tien - (ct.so_luong * sp.gia_von)) FILTER (WHERE dh.trang_thai = 'hoan_tat'), 0)
+                * 100.0
+                / SUM(ct.thanh_tien) FILTER (WHERE dh.trang_thai = 'hoan_tat'),
+                2
+            )
+        ELSE 0::NUMERIC(6, 2)
+    END AS ty_suat_loi_nhuan_pct,
+    MAX(dh.ngay_dat) FILTER (WHERE dh.trang_thai = 'hoan_tat') AS lan_ban_gan_nhat
+FROM san_pham sp
+JOIN danh_muc dm
+    ON dm.danh_muc_id = sp.danh_muc_id
+LEFT JOIN chi_tiet_don_hang ct
+    ON ct.san_pham_id = sp.san_pham_id
+LEFT JOIN don_hang dh
+    ON dh.don_hang_id = ct.don_hang_id
+GROUP BY
+    sp.san_pham_id,
+    sp.ma_san_pham,
+    sp.ten_san_pham,
+    dm.danh_muc_id,
+    dm.ten_danh_muc,
+    sp.don_vi_tinh,
+    sp.gia_von,
+    sp.don_gia,
+    sp.ton_kho,
+    sp.trang_thai;
+
+-- Tac gia: Tai
+-- Quy tac nghiep vu: R10
+-- Mo ta: Chi muc duy nhat tren san_pham_id cua mv_hieu_suat_san_pham (khong chua WHERE) de ho tro REFRESH MATERIALIZED VIEW CONCURRENTLY.
+CREATE UNIQUE INDEX ux_hieu_suat_san_pham
+    ON mv_hieu_suat_san_pham (san_pham_id);
 
 -- TODO (Huy): Cặp 3 - v_phan_khuc_khach_hang & mv_phan_khuc_khach_hang + ux_phan_khuc_khach_hang

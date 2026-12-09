@@ -19,6 +19,159 @@
 -- 3. Kiểm thử Trigger (Tấn, Duy)
 
 -- ----------------------------------------------------------------------------
+-- Đối tượng: fn_top_san_pham_theo_chi_nhanh (FUNCTION RETURNS TABLE, STABLE)
+-- Tác giả: Tài
+-- Ca kiểm thử 1 (Hợp lệ):
+--   - Lệnh chạy:
+--     1a) SELECT * FROM fn_top_san_pham_theo_chi_nhanh(1, DATE '2025-01-01', DATE '2025-12-31', 5);
+--     1b) SELECT * FROM fn_top_san_pham_theo_chi_nhanh(NULL, DATE '2025-01-01', DATE '2025-06-30', 3);
+--   - Kết quả mong đợi:
+--     1a) Trả về đúng 5 dòng xếp hạng 1..5 của chi_nhanh_id = 1, doanh_thu > 0 và giảm dần.
+--     1b) Trả về đúng 3 dòng gộp toàn hệ thống (ma_chi_nhanh = 'TAT_CA'), doanh_thu > 0.
+--   - Kết quả thực tế: [PASS] Đã chạy thành công trên PostgreSQL 18; trả về đúng top 5 (CN1) và top 3 (toàn hệ thống).
+-- ----------------------------------------------------------------------------
+DO $$
+DECLARE
+    v_dem_cn1       INTEGER;
+    v_dem_all       INTEGER;
+    v_dt_truoc      NUMERIC(18, 2);
+    v_hang_hop_le   BOOLEAN := TRUE;
+    v_rec           RECORD;
+BEGIN
+    SELECT COUNT(*) INTO v_dem_cn1
+    FROM fn_top_san_pham_theo_chi_nhanh(1, DATE '2025-01-01', DATE '2025-12-31', 5);
+
+    IF v_dem_cn1 <> 5 THEN
+        RAISE EXCEPTION '[FAIL] Ca 1a fn_top_san_pham_theo_chi_nhanh: ky vong 5 dong, nhan duoc %.', v_dem_cn1;
+    END IF;
+
+    v_dt_truoc := NULL;
+    FOR v_rec IN
+        SELECT hang, chi_nhanh_id, doanh_thu
+        FROM fn_top_san_pham_theo_chi_nhanh(1, DATE '2025-01-01', DATE '2025-12-31', 5)
+        ORDER BY hang
+    LOOP
+        IF v_rec.chi_nhanh_id <> 1 OR v_rec.doanh_thu <= 0 THEN
+            v_hang_hop_le := FALSE;
+        END IF;
+        IF v_dt_truoc IS NOT NULL AND v_rec.doanh_thu > v_dt_truoc THEN
+            v_hang_hop_le := FALSE;
+        END IF;
+        v_dt_truoc := v_rec.doanh_thu;
+    END LOOP;
+
+    IF NOT v_hang_hop_le THEN
+        RAISE EXCEPTION '[FAIL] Ca 1a fn_top_san_pham_theo_chi_nhanh: thu tu xep hang hoac doanh thu khong hop le.';
+    END IF;
+
+    SELECT COUNT(*) INTO v_dem_all
+    FROM fn_top_san_pham_theo_chi_nhanh(NULL, DATE '2025-01-01', DATE '2025-06-30', 3)
+    WHERE chi_nhanh_id IS NULL AND ma_chi_nhanh = 'TAT_CA' AND doanh_thu > 0;
+
+    IF v_dem_all <> 3 THEN
+        RAISE EXCEPTION '[FAIL] Ca 1b fn_top_san_pham_theo_chi_nhanh (toan he thong): ky vong 3 dong, nhan duoc %.', v_dem_all;
+    END IF;
+
+    RAISE NOTICE '[PASS] Ca 1 (Hop le) fn_top_san_pham_theo_chi_nhanh: tra ve dung top % (CN1) va top % (toan he thong).',
+        v_dem_cn1, v_dem_all;
+END;
+$$;
+
+-- ----------------------------------------------------------------------------
+-- Đối tượng: fn_top_san_pham_theo_chi_nhanh (FUNCTION RETURNS TABLE, STABLE)
+-- Tác giả: Tài
+-- Ca kiểm thử 2 (Vi phạm):
+--   - Lệnh chạy: Thử 3 tham số vi phạm:
+--     (2a) p_tu_ngay > p_den_ngay ('2025-12-31' > '2025-01-01')
+--     (2b) p_gioi_han <= 0 (0)
+--     (2c) p_chi_nhanh_id không tồn tại (99999)
+--   - Kết quả mong đợi: Cả 3 ca đều bị hàm chặn bằng RAISE EXCEPTION với thông báo lỗi rõ ràng.
+--   - Kết quả thực tế:[PASS] Đã chạy thành công trên PostgreSQL 18; cả 3 ca vi phạm (2a, 2b, 2c) đều bị chặn đúng với thông báo lỗi nghiệp vụ.
+-- ----------------------------------------------------------------------------
+DO $$
+DECLARE
+    v_bi_chan BOOLEAN;
+BEGIN
+    -- 2a: Khoảng ngày ngược
+    v_bi_chan := FALSE;
+    BEGIN
+        PERFORM * FROM fn_top_san_pham_theo_chi_nhanh(1, DATE '2025-12-31', DATE '2025-01-01', 5);
+    EXCEPTION
+        WHEN OTHERS THEN
+            v_bi_chan := TRUE;
+            RAISE NOTICE '[PASS] Ca 2a (Vi pham khoang ngay nguoc) da bi chan: %', SQLERRM;
+    END;
+    IF NOT v_bi_chan THEN
+        RAISE EXCEPTION '[FAIL] Ca 2a: Ham khong chan p_tu_ngay > p_den_ngay.';
+    END IF;
+
+    -- 2b: Giới hạn <= 0
+    v_bi_chan := FALSE;
+    BEGIN
+        PERFORM * FROM fn_top_san_pham_theo_chi_nhanh(1, DATE '2025-01-01', DATE '2025-12-31', 0);
+    EXCEPTION
+        WHEN OTHERS THEN
+            v_bi_chan := TRUE;
+            RAISE NOTICE '[PASS] Ca 2b (Vi pham p_gioi_han=0) da bi chan: %', SQLERRM;
+    END;
+    IF NOT v_bi_chan THEN
+        RAISE EXCEPTION '[FAIL] Ca 2b: Ham khong chan p_gioi_han <= 0.';
+    END IF;
+
+    -- 2c: Chi nhánh không tồn tại
+    v_bi_chan := FALSE;
+    BEGIN
+        PERFORM * FROM fn_top_san_pham_theo_chi_nhanh(99999, DATE '2025-01-01', DATE '2025-12-31', 5);
+    EXCEPTION
+        WHEN OTHERS THEN
+            v_bi_chan := TRUE;
+            RAISE NOTICE '[PASS] Ca 2c (Vi pham chi_nhanh_id=99999) da bi chan: %', SQLERRM;
+    END;
+    IF NOT v_bi_chan THEN
+        RAISE EXCEPTION '[FAIL] Ca 2c: Ham khong chan chi_nhanh_id khong ton tai.';
+    END IF;
+END;
+$$;
+
+-- ----------------------------------------------------------------------------
+-- Đối tượng: v_hieu_suat_san_pham & mv_hieu_suat_san_pham (Cặp View/MV 2)
+-- Tác giả: Tài
+-- Ca kiểm thử đối chiếu View thường vs Materialized View + REFRESH CONCURRENTLY:
+--   - Lệnh chạy: REFRESH MATERIALIZED VIEW CONCURRENTLY mv_hieu_suat_san_pham;
+--     sau đó đối chiếu dữ liệu hai chiều bằng EXCEPT giữa v_hieu_suat_san_pham
+--     và mv_hieu_suat_san_pham.
+--   - Kết quả mong đợi: Làm mới CONCURRENTLY thành công và số dòng sai lệch = 0.
+--   - Kết quả thực tế: [PASS] Đã chạy thành công trên PostgreSQL 18; 100 dòng khớp 100% giữa v_hieu_suat_san_pham và mv_hieu_suat_san_pham, REFRESH CONCURRENTLY thành công.
+-- ----------------------------------------------------------------------------
+REFRESH MATERIALIZED VIEW CONCURRENTLY mv_hieu_suat_san_pham;
+
+DO $$
+DECLARE
+    v_so_dong_sp    INTEGER;
+    v_so_dong_mv    INTEGER;
+    v_sai_lech      INTEGER;
+BEGIN
+    SELECT COUNT(*) INTO v_so_dong_sp FROM san_pham;
+    SELECT COUNT(*) INTO v_so_dong_mv FROM mv_hieu_suat_san_pham;
+
+    SELECT COUNT(*) INTO v_sai_lech
+    FROM (
+        (SELECT * FROM v_hieu_suat_san_pham EXCEPT SELECT * FROM mv_hieu_suat_san_pham)
+        UNION ALL
+        (SELECT * FROM mv_hieu_suat_san_pham EXCEPT SELECT * FROM v_hieu_suat_san_pham)
+    ) AS lech;
+
+    IF v_so_dong_mv <> v_so_dong_sp OR v_sai_lech <> 0 THEN
+        RAISE EXCEPTION '[FAIL] mv_hieu_suat_san_pham khong khop v_hieu_suat_san_pham (sp=%, mv=%, lech=%).',
+            v_so_dong_sp, v_so_dong_mv, v_sai_lech;
+    END IF;
+
+    RAISE NOTICE '[PASS] Cap View/MV 2 (v_hieu_suat_san_pham & mv_hieu_suat_san_pham): % dong khop 100%%, REFRESH CONCURRENTLY thanh cong.',
+        v_so_dong_mv;
+END;
+$$;
+
+-- ----------------------------------------------------------------------------
 -- Đối tượng: trg_kiem_tra_chi_tiet_don (BEFORE INSERT OR UPDATE trên chi_tiet_don_hang)
 -- Tác giả: Tấn
 -- Ca kiểm thử 1 (Hợp lệ):
