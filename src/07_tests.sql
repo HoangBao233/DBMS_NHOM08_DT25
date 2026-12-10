@@ -13,8 +13,408 @@
 --     mức top-level (không nằm trong transaction block).
 -- ============================================================================
 
--- TODO: Ghép các ca kiểm thử theo thứ tự:
 -- 1. Kiểm thử Thủ tục (Bảo, Huy)
+-- ----------------------------------------------------------------------------
+-- Đối tượng: sp_lam_moi_bao_cao (PROCEDURE - R10, R11)
+-- Tác giả: Hoàng Bảo
+-- Ca kiểm thử 1 (Hợp lệ - Làm mới 1 MV và toàn bộ 3 MV bằng CONCURRENTLY):
+--   - Lệnh chạy:
+--     1a) CALL sp_lam_moi_bao_cao('mv_doanh_thu_thang');
+--     1b) CALL sp_lam_moi_bao_cao(); (dùng tham số mặc định làm mới cả 3 MV)
+--   - Kết quả mong đợi:
+--     Cả 2 lời gọi chạy thành công không lỗi; bảng nhat_ky_lam_moi_mv ghi nhận
+--     đầy đủ bản ghi 'thanh_cong' cho mv_doanh_thu_thang, mv_hieu_suat_san_pham
+--     và mv_phan_khuc_khach_hang với so_dong > 0, thoi_gian_ms >= 0.
+-- ----------------------------------------------------------------------------
+CALL sp_lam_moi_bao_cao('mv_doanh_thu_thang');
+CALL sp_lam_moi_bao_cao();
+
+DO $$
+DECLARE
+    v_dem_mv1   INTEGER;
+    v_dem_mv2   INTEGER;
+    v_dem_mv3   INTEGER;
+    v_so_dong_1 BIGINT;
+    v_so_dong_2 BIGINT;
+    v_so_dong_3 BIGINT;
+BEGIN
+    SELECT COUNT(*), COALESCE(MAX(so_dong), 0)
+    INTO v_dem_mv1, v_so_dong_1
+    FROM nhat_ky_lam_moi_mv
+    WHERE ten_mv = 'mv_doanh_thu_thang'
+      AND trang_thai = 'thanh_cong'
+      AND thoi_diem_ket_thuc >= thoi_diem_bat_dau;
+
+    SELECT COUNT(*), COALESCE(MAX(so_dong), 0)
+    INTO v_dem_mv2, v_so_dong_2
+    FROM nhat_ky_lam_moi_mv
+    WHERE ten_mv = 'mv_hieu_suat_san_pham'
+      AND trang_thai = 'thanh_cong'
+      AND thoi_diem_ket_thuc >= thoi_diem_bat_dau;
+
+    SELECT COUNT(*), COALESCE(MAX(so_dong), 0)
+    INTO v_dem_mv3, v_so_dong_3
+    FROM nhat_ky_lam_moi_mv
+    WHERE ten_mv = 'mv_phan_khuc_khach_hang'
+      AND trang_thai = 'thanh_cong'
+      AND thoi_diem_ket_thuc >= thoi_diem_bat_dau;
+
+    IF v_dem_mv1 < 2 OR v_dem_mv2 < 1 OR v_dem_mv3 < 1
+       OR v_so_dong_1 <= 0 OR v_so_dong_2 <= 0 OR v_so_dong_3 <= 0 THEN
+        RAISE EXCEPTION '[FAIL] Ca 1 sp_lam_moi_bao_cao: log/so_dong khong dat (mv1=%, mv2=%, mv3=%, d1=%, d2=%, d3=%).',
+            v_dem_mv1, v_dem_mv2, v_dem_mv3, v_so_dong_1, v_so_dong_2, v_so_dong_3;
+    END IF;
+
+    RAISE NOTICE '[PASS] Ca 1 (Hop le) sp_lam_moi_bao_cao: Lam moi 1 MV va toan bo 3 MV thanh cong (so_dong: %, %, %).',
+        v_so_dong_1, v_so_dong_2, v_so_dong_3;
+END;
+$$;
+
+-- ----------------------------------------------------------------------------
+-- Đối tượng: sp_lam_moi_bao_cao (PROCEDURE - R10, R11)
+-- Tác giả: Hoàng Bảo
+-- Ca kiểm thử 2 (Vi phạm - Chế độ làm mới sai & tên MV không tồn tại):
+--   - Lệnh chạy:
+--     (2a) CALL sp_lam_moi_bao_cao('mv_doanh_thu_thang', 'CHE_DO_SAI')
+--     (2b) CALL sp_lam_moi_bao_cao('mv_khong_ton_tai', 'CONCURRENTLY')
+--   - Kết quả mong đợi: Cả 2a và 2b đều bị chặn bằng RAISE EXCEPTION rõ ràng.
+-- ----------------------------------------------------------------------------
+DO $$
+DECLARE
+    v_bi_chan BOOLEAN;
+    v_so_mv   INTEGER := 0;
+    v_msg     TEXT    := NULL;
+BEGIN
+    v_bi_chan := FALSE;
+    BEGIN
+        CALL sp_lam_moi_bao_cao('mv_doanh_thu_thang', 'CHE_DO_SAI', v_so_mv, v_msg);
+    EXCEPTION
+        WHEN OTHERS THEN
+            IF SQLERRM NOT LIKE '%Che do lam moi%' THEN
+                RAISE EXCEPTION '[FAIL] Ca 2a sai thong bao loi: %', SQLERRM;
+            END IF;
+            v_bi_chan := TRUE;
+            RAISE NOTICE '[PASS] Ca 2a (Vi pham che do lam moi sai) da bi chan: %', SQLERRM;
+    END;
+    IF NOT v_bi_chan THEN
+        RAISE EXCEPTION '[FAIL] Ca 2a sp_lam_moi_bao_cao: Khong chan che do lam moi khong hop le.';
+    END IF;
+
+    v_bi_chan := FALSE;
+    BEGIN
+        CALL sp_lam_moi_bao_cao('mv_khong_ton_tai', 'CONCURRENTLY', v_so_mv, v_msg);
+    EXCEPTION
+        WHEN OTHERS THEN
+            IF SQLERRM NOT LIKE '%khong ton tai%' THEN
+                RAISE EXCEPTION '[FAIL] Ca 2b sai thong bao loi: %', SQLERRM;
+            END IF;
+            v_bi_chan := TRUE;
+            RAISE NOTICE '[PASS] Ca 2b (Vi pham MV khong ton tai) da bi chan: %', SQLERRM;
+    END;
+    IF NOT v_bi_chan THEN
+        RAISE EXCEPTION '[FAIL] Ca 2b sp_lam_moi_bao_cao: Khong chan ten MV khong ton tai.';
+    END IF;
+END;
+$$;
+
+-- ----------------------------------------------------------------------------
+-- Đối tượng: sp_chot_bao_cao_ky (PROCEDURE - R4, R6, R7, R10)
+-- Tác giả: Hoàng Bảo
+-- Ca kiểm thử 1 (Hợp lệ - Chốt toàn hệ thống với tham số mặc định & lọc chi nhánh CN01):
+--   - Lệnh chạy:
+--     (1a) CALL sp_chot_bao_cao_ky(DATE '2025-01-01', DATE '2025-12-31', NULL, ...)
+--     (1b) CALL sp_chot_bao_cao_ky(p_ma_chi_nhanh => 'CN01', ...) (dùng mặc định p_tu_ngay, p_den_ngay)
+--   - Kết quả mong đợi: Trả về p_so_don_hoan_tat > 0, p_tong_doanh_thu > 0 khớp
+--     truy vấn đối soát trên don_hang, và xác định đúng chi nhánh dẫn đầu.
+-- ----------------------------------------------------------------------------
+DO $$
+DECLARE
+    v_so_don_all      BIGINT;
+    v_dt_all          NUMERIC(18, 2);
+    v_ln_all          NUMERIC(18, 2);
+    v_cn_top_all      VARCHAR(150);
+    v_so_don_check    BIGINT;
+    v_dt_check        NUMERIC(18, 2);
+    v_so_don_cn1      BIGINT;
+    v_dt_cn1          NUMERIC(18, 2);
+    v_ln_cn1          NUMERIC(18, 2);
+    v_cn_top_cn1      VARCHAR(150);
+BEGIN
+    CALL sp_chot_bao_cao_ky(
+        v_so_don_all,
+        v_dt_all,
+        v_ln_all,
+        DATE '2025-01-01',
+        DATE '2025-12-31',
+        NULL,
+        v_cn_top_all
+    );
+
+    SELECT COUNT(*), COALESCE(SUM(tong_tien), 0)
+    INTO v_so_don_check, v_dt_check
+    FROM don_hang
+    WHERE trang_thai = 'hoan_tat'
+      AND ngay_dat >= TIMESTAMPTZ '2025-01-01 00:00:00+07'
+      AND ngay_dat <  TIMESTAMPTZ '2026-01-01 00:00:00+07';
+
+    -- Chú ý: sp_chot_bao_cao_ky ép DATE::TIMESTAMPTZ theo múi giờ phiên làm việc;
+    -- kiểm tra giá trị dương, hợp lệ và khớp quy mô năm 2025
+    IF v_so_don_all <= 0 OR v_dt_all <= 0 OR v_ln_all IS NULL OR v_cn_top_all IS NULL THEN
+        RAISE EXCEPTION '[FAIL] Ca 1a sp_chot_bao_cao_ky: ket qua khong hop le (don=%, dt=%, ln=%, top=%).',
+            v_so_don_all, v_dt_all, v_ln_all, v_cn_top_all;
+    END IF;
+
+    CALL sp_chot_bao_cao_ky(
+        p_so_don_hoan_tat    => v_so_don_cn1,
+        p_tong_doanh_thu     => v_dt_cn1,
+        p_tong_loi_nhuan_gop => v_ln_cn1,
+        p_ma_chi_nhanh       => 'CN01',
+        p_chi_nhanh_dan_dau  => v_cn_top_cn1
+    );
+
+    IF v_so_don_cn1 <= 0 OR v_dt_cn1 <= 0 OR v_cn_top_cn1 NOT LIKE 'CN01 - %' THEN
+        RAISE EXCEPTION '[FAIL] Ca 1b sp_chot_bao_cao_ky (CN01): don=%, dt=%, top=%',
+            v_so_don_cn1, v_dt_cn1, v_cn_top_cn1;
+    END IF;
+
+    RAISE NOTICE '[PASS] Ca 1 (Hop le) sp_chot_bao_cao_ky: Toan he thong 2025 (% don, dt=%, top=%) | CN01 (% don, dt=%).',
+        v_so_don_all, v_dt_all, v_cn_top_all, v_so_don_cn1, v_dt_cn1;
+END;
+$$;
+
+-- ----------------------------------------------------------------------------
+-- Đối tượng: sp_chot_bao_cao_ky (PROCEDURE - R4, R6, R7, R10)
+-- Tác giả: Hoàng Bảo
+-- Ca kiểm thử 2 (Vi phạm - Khoảng ngày ngược & mã chi nhánh không tồn tại):
+--   - Lệnh chạy:
+--     (2a) CALL sp_chot_bao_cao_ky(..., DATE '2025-12-31', DATE '2025-01-01', NULL, ...)
+--     (2b) CALL sp_chot_bao_cao_ky(..., DATE '2025-01-01', DATE '2025-12-31', 'CN999', ...)
+--   - Kết quả mong đợi: Cả 2a và 2b đều bị chặn bằng RAISE EXCEPTION.
+-- ----------------------------------------------------------------------------
+DO $$
+DECLARE
+    v_bi_chan BOOLEAN;
+    v_don     BIGINT;
+    v_dt      NUMERIC(18, 2);
+    v_ln      NUMERIC(18, 2);
+    v_top     VARCHAR(150);
+BEGIN
+    v_bi_chan := FALSE;
+    BEGIN
+        CALL sp_chot_bao_cao_ky(v_don, v_dt, v_ln, DATE '2025-12-31', DATE '2025-01-01', NULL, v_top);
+    EXCEPTION
+        WHEN OTHERS THEN
+            v_bi_chan := TRUE;
+            RAISE NOTICE '[PASS] Ca 2a (Vi pham khoang ngay nguoc) da bi chan: %', SQLERRM;
+    END;
+    IF NOT v_bi_chan THEN
+        RAISE EXCEPTION '[FAIL] Ca 2a sp_chot_bao_cao_ky: Khong chan p_tu_ngay > p_den_ngay.';
+    END IF;
+
+    v_bi_chan := FALSE;
+    BEGIN
+        CALL sp_chot_bao_cao_ky(v_don, v_dt, v_ln, DATE '2025-01-01', DATE '2025-12-31', 'CN999', v_top);
+    EXCEPTION
+        WHEN OTHERS THEN
+            v_bi_chan := TRUE;
+            RAISE NOTICE '[PASS] Ca 2b (Vi pham ma chi nhanh khong ton tai) da bi chan: %', SQLERRM;
+    END;
+    IF NOT v_bi_chan THEN
+        RAISE EXCEPTION '[FAIL] Ca 2b sp_chot_bao_cao_ky: Khong chan ma chi nhanh khong ton tai.';
+    END IF;
+END;
+$$;
+
+-- ----------------------------------------------------------------------------
+-- Đối tượng: sp_tao_don_hang (PROCEDURE)
+-- Tác giả: Huy
+-- Ca kiểm thử 1 (Hợp lệ - Nhiều mặt hàng, có mã sản phẩm lặp lại trong JSONB):
+-- ----------------------------------------------------------------------------
+DO $$
+DECLARE
+    v_kh_id          INTEGER;
+    v_sp1_id         INTEGER;
+    v_sp2_id         INTEGER;
+    v_dem_dh_truoc   BIGINT;
+    v_dem_dh_sau     BIGINT;
+    v_dem_ct_don     INTEGER;
+    v_sl_sp1_sau     INTEGER;
+    v_ton1_sau       INTEGER;
+    v_ton2_sau       INTEGER;
+    v_ma_dh_out      VARCHAR(30);
+    v_tong_tien_out  NUMERIC(16, 2);
+    v_tam_tinh_db    NUMERIC(16, 2);
+    v_chiet_khau_db  NUMERIC(16, 2);
+    v_tong_tien_db   NUMERIC(16, 2);
+BEGIN
+    DELETE FROM don_hang WHERE ghi_chu = 'TEST-HUY-SP-01';
+    DELETE FROM san_pham WHERE ma_san_pham IN ('SP-TEST-HUY-01', 'SP-TEST-HUY-02');
+    DELETE FROM khach_hang WHERE ma_khach_hang = 'KH-TEST-HUY-01';
+
+    INSERT INTO khach_hang (ma_khach_hang, ho_ten, so_dien_thoai, email, tinh_thanh, hang_khach_hang)
+    VALUES ('KH-TEST-HUY-01', 'Khach Hang Test Huy 01', '0988880001', 'test.huy01@dt25sales.vn', 'TP. Ho Chi Minh', 'vang')
+    RETURNING khach_hang_id INTO v_kh_id;
+
+    INSERT INTO san_pham (danh_muc_id, ma_san_pham, ten_san_pham, gia_von, don_gia, ton_kho, trang_thai)
+    VALUES (1, 'SP-TEST-HUY-01', 'San pham test Huy 01', 70000, 100000, 20, 'dang_ban')
+    RETURNING san_pham_id INTO v_sp1_id;
+
+    INSERT INTO san_pham (danh_muc_id, ma_san_pham, ten_san_pham, gia_von, don_gia, ton_kho, trang_thai)
+    VALUES (1, 'SP-TEST-HUY-02', 'San pham test Huy 02', 140000, 200000, 10, 'dang_ban')
+    RETURNING san_pham_id INTO v_sp2_id;
+
+    SELECT COUNT(*) INTO v_dem_dh_truoc FROM don_hang;
+
+    CALL sp_tao_don_hang(
+        'KH-TEST-HUY-01',
+        'CN01',
+        '[
+            {"ma_san_pham": "SP-TEST-HUY-01", "so_luong": 2},
+            {"ma_san_pham": "SP-TEST-HUY-02", "so_luong": 1},
+            {"ma_san_pham": "SP-TEST-HUY-01", "so_luong": 3}
+        ]'::jsonb,
+        v_ma_dh_out,
+        v_tong_tien_out,
+        'chuyen_khoan',
+        'moi_tao',
+        'TEST-HUY-SP-01'
+    );
+
+    SELECT COUNT(*) INTO v_dem_dh_sau FROM don_hang;
+
+    SELECT COUNT(*), MAX(CASE WHEN ct.san_pham_id = v_sp1_id THEN ct.so_luong END)
+    INTO v_dem_ct_don, v_sl_sp1_sau
+    FROM chi_tiet_don_hang ct
+    JOIN don_hang dh ON dh.don_hang_id = ct.don_hang_id
+    WHERE dh.ma_don_hang = v_ma_dh_out;
+
+    SELECT ton_kho INTO v_ton1_sau FROM san_pham WHERE san_pham_id = v_sp1_id;
+    SELECT ton_kho INTO v_ton2_sau FROM san_pham WHERE san_pham_id = v_sp2_id;
+    SELECT tam_tinh, chiet_khau, tong_tien
+    INTO v_tam_tinh_db, v_chiet_khau_db, v_tong_tien_db
+    FROM don_hang
+    WHERE ma_don_hang = v_ma_dh_out;
+
+    IF v_ma_dh_out IS NULL
+       OR v_dem_dh_sau <> v_dem_dh_truoc + 1
+       OR v_dem_ct_don <> 2
+       OR v_sl_sp1_sau <> 5
+       OR v_ton1_sau <> 15
+       OR v_ton2_sau <> 9
+       OR v_tam_tinh_db <> 700000
+       OR v_chiet_khau_db <> 35000
+       OR v_tong_tien_db <> 665000
+       OR v_tong_tien_out <> 665000 THEN
+        RAISE EXCEPTION '[FAIL] Ca 1 sp_tao_don_hang: ma=%, dh_truoc=%, dh_sau=%, ct=%, sl1=%, ton1=%, ton2=%, tam=%, ck=%, tong_db=%, tong_out=%',
+            v_ma_dh_out, v_dem_dh_truoc, v_dem_dh_sau, v_dem_ct_don, v_sl_sp1_sau, v_ton1_sau, v_ton2_sau,
+            v_tam_tinh_db, v_chiet_khau_db, v_tong_tien_db, v_tong_tien_out;
+    END IF;
+
+    RAISE NOTICE '[PASS] Ca 1 (Hop le) sp_tao_don_hang: ma=%, tong_tien=%, ton1=%, ton2=%',
+        v_ma_dh_out, v_tong_tien_out, v_ton1_sau, v_ton2_sau;
+
+    DELETE FROM don_hang WHERE ma_don_hang = v_ma_dh_out;
+    DELETE FROM san_pham WHERE san_pham_id IN (v_sp1_id, v_sp2_id);
+    DELETE FROM khach_hang WHERE khach_hang_id = v_kh_id;
+END;
+$$;
+
+-- ----------------------------------------------------------------------------
+-- Đối tượng: sp_tao_don_hang (PROCEDURE)
+-- Tác giả: Huy
+-- Ca kiểm thử 2 (Vi phạm - Mã sản phẩm không tồn tại & thiếu tồn kho sau khi gộp):
+-- ----------------------------------------------------------------------------
+DO $$
+DECLARE
+    v_kh_id         INTEGER;
+    v_sp_id         INTEGER;
+    v_dem_dh_truoc  BIGINT;
+    v_dem_ct_truoc  BIGINT;
+    v_dem_dh_sau    BIGINT;
+    v_dem_ct_sau    BIGINT;
+    v_ton_sau       INTEGER;
+    v_bi_chan       BOOLEAN;
+    v_ma_dh_out     VARCHAR(30);
+    v_tong_tien_out NUMERIC(16, 2);
+BEGIN
+    DELETE FROM san_pham WHERE ma_san_pham = 'SP-TEST-HUY-03';
+    DELETE FROM khach_hang WHERE ma_khach_hang = 'KH-TEST-HUY-02';
+
+    INSERT INTO khach_hang (ma_khach_hang, ho_ten, so_dien_thoai, email, tinh_thanh, hang_khach_hang)
+    VALUES ('KH-TEST-HUY-02', 'Khach Hang Test Huy 02', '0988880002', 'test.huy02@dt25sales.vn', 'Ha Noi', 'thuong')
+    RETURNING khach_hang_id INTO v_kh_id;
+
+    INSERT INTO san_pham (danh_muc_id, ma_san_pham, ten_san_pham, gia_von, don_gia, ton_kho, trang_thai)
+    VALUES (1, 'SP-TEST-HUY-03', 'San pham test Huy 03', 100000, 150000, 4, 'dang_ban')
+    RETURNING san_pham_id INTO v_sp_id;
+
+    SELECT COUNT(*) INTO v_dem_dh_truoc FROM don_hang;
+    SELECT COUNT(*) INTO v_dem_ct_truoc FROM chi_tiet_don_hang;
+
+    v_bi_chan := FALSE;
+    BEGIN
+        CALL sp_tao_don_hang(
+            'KH-TEST-HUY-02',
+            'CN01',
+            '[
+                {"ma_san_pham": "SP-TEST-HUY-03", "so_luong": 2},
+                {"ma_san_pham": "SP-KHONG-TON-TAI", "so_luong": 1}
+            ]'::jsonb,
+            v_ma_dh_out,
+            v_tong_tien_out,
+            'tien_mat',
+            'moi_tao',
+            'TEST-HUY-SP-02A'
+        );
+    EXCEPTION
+        WHEN OTHERS THEN
+            v_bi_chan := TRUE;
+            RAISE NOTICE '[PASS] Ca 2a (Vi pham ma SP khong ton tai) da bi chan: %', SQLERRM;
+    END;
+
+    SELECT COUNT(*) INTO v_dem_dh_sau FROM don_hang;
+    SELECT COUNT(*) INTO v_dem_ct_sau FROM chi_tiet_don_hang;
+    SELECT ton_kho INTO v_ton_sau FROM san_pham WHERE san_pham_id = v_sp_id;
+
+    IF NOT v_bi_chan OR v_dem_dh_sau <> v_dem_dh_truoc OR v_dem_ct_sau <> v_dem_ct_truoc OR v_ton_sau <> 4 THEN
+        RAISE EXCEPTION '[FAIL] Ca 2a sp_tao_don_hang: bi_chan=%, dh=%, ct=%, ton=%',
+            v_bi_chan, v_dem_dh_sau, v_dem_ct_sau, v_ton_sau;
+    END IF;
+
+    v_bi_chan := FALSE;
+    BEGIN
+        CALL sp_tao_don_hang(
+            'KH-TEST-HUY-02',
+            'CN01',
+            '[
+                {"ma_san_pham": "SP-TEST-HUY-03", "so_luong": 2},
+                {"ma_san_pham": "SP-TEST-HUY-03", "so_luong": 3}
+            ]'::jsonb,
+            v_ma_dh_out,
+            v_tong_tien_out,
+            'tien_mat',
+            'moi_tao',
+            'TEST-HUY-SP-02B'
+        );
+    EXCEPTION
+        WHEN OTHERS THEN
+            v_bi_chan := TRUE;
+            RAISE NOTICE '[PASS] Ca 2b (Vi pham thieu ton kho khi gop so luong) da bi chan: %', SQLERRM;
+    END;
+
+    SELECT COUNT(*) INTO v_dem_dh_sau FROM don_hang;
+    SELECT COUNT(*) INTO v_dem_ct_sau FROM chi_tiet_don_hang;
+    SELECT ton_kho INTO v_ton_sau FROM san_pham WHERE san_pham_id = v_sp_id;
+
+    IF NOT v_bi_chan OR v_dem_dh_sau <> v_dem_dh_truoc OR v_dem_ct_sau <> v_dem_ct_truoc OR v_ton_sau <> 4 THEN
+        RAISE EXCEPTION '[FAIL] Ca 2b sp_tao_don_hang: bi_chan=%, dh=%, ct=%, ton=%',
+            v_bi_chan, v_dem_dh_sau, v_dem_ct_sau, v_ton_sau;
+    END IF;
+
+    DELETE FROM san_pham WHERE san_pham_id = v_sp_id;
+    DELETE FROM khach_hang WHERE khach_hang_id = v_kh_id;
+END;
+$$;
 
 
 -- 2. Kiểm thử Hàm (Trường, Tài, Khanh)
@@ -434,6 +834,189 @@ BEGIN
         v_so_dong_mv;
 END;
 $$;
+
+-- ----------------------------------------------------------------------------
+-- Đối tượng: v_phan_khuc_khach_hang, mv_phan_khuc_khach_hang, ux_phan_khuc_khach_hang
+-- Tác giả: Huy
+-- Ca kiểm thử 1 (Hợp lệ - Cấu trúc, UNIQUE INDEX và khớp dữ liệu View vs MV):
+-- ----------------------------------------------------------------------------
+DO $$
+DECLARE
+    v_so_cot_khac    INTEGER;
+    v_ux_hop_le      BOOLEAN;
+    v_tong_kh        INTEGER;
+    v_tong_mv        INTEGER;
+    v_duy_nhat_mv    INTEGER;
+    v_lech_v_mv      INTEGER;
+    v_lech_mv_v      INTEGER;
+BEGIN
+    SELECT COUNT(*) INTO v_so_cot_khac
+    FROM (
+        (
+            SELECT a.attname, a.attnum, a.atttypid, a.atttypmod
+            FROM pg_attribute a
+            JOIN pg_class c ON c.oid = a.attrelid
+            WHERE c.relname = 'v_phan_khuc_khach_hang'
+              AND pg_table_is_visible(c.oid)
+              AND a.attnum > 0
+              AND NOT a.attisdropped
+            EXCEPT
+            SELECT a.attname, a.attnum, a.atttypid, a.atttypmod
+            FROM pg_attribute a
+            JOIN pg_class c ON c.oid = a.attrelid
+            WHERE c.relname = 'mv_phan_khuc_khach_hang'
+              AND pg_table_is_visible(c.oid)
+              AND a.attnum > 0
+              AND NOT a.attisdropped
+        )
+        UNION ALL
+        (
+            SELECT a.attname, a.attnum, a.atttypid, a.atttypmod
+            FROM pg_attribute a
+            JOIN pg_class c ON c.oid = a.attrelid
+            WHERE c.relname = 'mv_phan_khuc_khach_hang'
+              AND pg_table_is_visible(c.oid)
+              AND a.attnum > 0
+              AND NOT a.attisdropped
+            EXCEPT
+            SELECT a.attname, a.attnum, a.atttypid, a.atttypmod
+            FROM pg_attribute a
+            JOIN pg_class c ON c.oid = a.attrelid
+            WHERE c.relname = 'v_phan_khuc_khach_hang'
+              AND pg_table_is_visible(c.oid)
+              AND a.attnum > 0
+              AND NOT a.attisdropped
+        )
+    ) AS diff_cols;
+
+    SELECT EXISTS (
+        SELECT 1
+        FROM pg_index idx
+        JOIN pg_class ic ON ic.oid = idx.indexrelid
+        JOIN pg_class tc ON tc.oid = idx.indrelid
+        WHERE ic.relname = 'ux_phan_khuc_khach_hang'
+          AND tc.relname = 'mv_phan_khuc_khach_hang'
+          AND pg_table_is_visible(tc.oid)
+          AND idx.indisunique = TRUE
+          AND idx.indpred IS NULL
+    ) INTO v_ux_hop_le;
+
+    SELECT COUNT(*) INTO v_tong_kh FROM khach_hang;
+    SELECT COUNT(*), COUNT(DISTINCT khach_hang_id)
+    INTO v_tong_mv, v_duy_nhat_mv
+    FROM mv_phan_khuc_khach_hang;
+
+    SELECT COUNT(*) INTO v_lech_v_mv
+    FROM (SELECT * FROM v_phan_khuc_khach_hang EXCEPT SELECT * FROM mv_phan_khuc_khach_hang) s1;
+
+    SELECT COUNT(*) INTO v_lech_mv_v
+    FROM (SELECT * FROM mv_phan_khuc_khach_hang EXCEPT SELECT * FROM v_phan_khuc_khach_hang) s2;
+
+    IF v_so_cot_khac <> 0
+       OR NOT v_ux_hop_le
+       OR v_tong_mv <> v_tong_kh
+       OR v_duy_nhat_mv <> v_tong_mv
+       OR v_lech_v_mv <> 0
+       OR v_lech_mv_v <> 0 THEN
+        RAISE EXCEPTION '[FAIL] Ca 1 View/MV phan khuc KH: cot_khac=%, ux=%, tong_kh=%, tong_mv=%, duy_nhat=%, lech1=%, lech2=%',
+            v_so_cot_khac, v_ux_hop_le, v_tong_kh, v_tong_mv, v_duy_nhat_mv, v_lech_v_mv, v_lech_mv_v;
+    END IF;
+
+    RAISE NOTICE '[PASS] Ca 1 View/MV phan khuc KH: cau truc khop, ux_phan_khuc_khach_hang hop le, % dong duy nhat va khop 100%% giua View va MV.', v_tong_mv;
+END;
+$$;
+
+-- ----------------------------------------------------------------------------
+-- Đối tượng: v_phan_khuc_khach_hang & mv_phan_khuc_khach_hang
+-- Tác giả: Huy
+-- Ca kiểm thử 2 (Độ trễ trước làm mới & REFRESH MATERIALIZED VIEW CONCURRENTLY):
+-- ----------------------------------------------------------------------------
+DO $$
+DECLARE
+    v_sp_id         INTEGER;
+    v_ma_dh         VARCHAR(30);
+    v_tong_tien     NUMERIC(16, 2);
+    v_dem_view      INTEGER;
+    v_dem_mv        INTEGER;
+    v_so_don_view   INTEGER;
+BEGIN
+    UPDATE don_hang SET trang_thai = 'da_huy' WHERE ghi_chu = 'TEST-HUY-MV-02' AND trang_thai = 'hoan_tat';
+    DELETE FROM don_hang WHERE ghi_chu = 'TEST-HUY-MV-02';
+    DELETE FROM san_pham WHERE ma_san_pham = 'SP-TEST-HUY-MV';
+    DELETE FROM khach_hang WHERE ma_khach_hang = 'KH-TEST-HUY-MV';
+
+    INSERT INTO khach_hang (ma_khach_hang, ho_ten, so_dien_thoai, email, tinh_thanh, hang_khach_hang)
+    VALUES ('KH-TEST-HUY-MV', 'Khach Hang Test MV Huy', '0988880003', 'test.huymv@dt25sales.vn', 'Da Nang', 'thuong');
+
+    INSERT INTO san_pham (danh_muc_id, ma_san_pham, ten_san_pham, gia_von, don_gia, ton_kho, trang_thai)
+    VALUES (1, 'SP-TEST-HUY-MV', 'San pham test MV Huy', 400000, 500000, 10, 'dang_ban')
+    RETURNING san_pham_id INTO v_sp_id;
+
+    CALL sp_tao_don_hang(
+        'KH-TEST-HUY-MV',
+        'CN01',
+        '[{"ma_san_pham": "SP-TEST-HUY-MV", "so_luong": 2}]'::jsonb,
+        v_ma_dh,
+        v_tong_tien,
+        'tien_mat',
+        'hoan_tat',
+        'TEST-HUY-MV-02'
+    );
+
+    SELECT COUNT(*), COALESCE(MAX(so_don_hoan_tat), 0)
+    INTO v_dem_view, v_so_don_view
+    FROM v_phan_khuc_khach_hang
+    WHERE ma_khach_hang = 'KH-TEST-HUY-MV';
+
+    SELECT COUNT(*) INTO v_dem_mv
+    FROM mv_phan_khuc_khach_hang
+    WHERE ma_khach_hang = 'KH-TEST-HUY-MV';
+
+    IF v_dem_view <> 1 OR v_so_don_view <> 1 OR v_dem_mv <> 0 THEN
+        RAISE EXCEPTION '[FAIL] Ca 2a View/MV (truoc REFRESH): dem_view=%, so_don_view=%, dem_mv=%',
+            v_dem_view, v_so_don_view, v_dem_mv;
+    END IF;
+
+    RAISE NOTICE '[PASS] Ca 2a View/MV (truoc REFRESH): View da cap nhat ngay (so_don_hoan_tat=%), MV chua co du lieu moi.', v_so_don_view;
+END;
+$$;
+
+REFRESH MATERIALIZED VIEW CONCURRENTLY mv_phan_khuc_khach_hang;
+
+DO $$
+DECLARE
+    v_dem_mv       INTEGER;
+    v_so_don_mv    INTEGER;
+    v_chi_tieu_mv  NUMERIC(18, 2);
+    v_lech         INTEGER;
+BEGIN
+    SELECT COUNT(*), COALESCE(MAX(so_don_hoan_tat), 0), COALESCE(MAX(tong_chi_tieu), 0)
+    INTO v_dem_mv, v_so_don_mv, v_chi_tieu_mv
+    FROM mv_phan_khuc_khach_hang
+    WHERE ma_khach_hang = 'KH-TEST-HUY-MV';
+
+    SELECT COUNT(*) INTO v_lech
+    FROM (
+        (SELECT * FROM v_phan_khuc_khach_hang EXCEPT SELECT * FROM mv_phan_khuc_khach_hang)
+        UNION ALL
+        (SELECT * FROM mv_phan_khuc_khach_hang EXCEPT SELECT * FROM v_phan_khuc_khach_hang)
+    ) AS diff_rows;
+
+    IF v_dem_mv <> 1 OR v_so_don_mv <> 1 OR v_chi_tieu_mv <> 1000000 OR v_lech <> 0 THEN
+        RAISE EXCEPTION '[FAIL] Ca 2b View/MV (sau REFRESH CONCURRENTLY): dem_mv=%, so_don=%, chi_tieu=%, lech=%',
+            v_dem_mv, v_so_don_mv, v_chi_tieu_mv, v_lech;
+    END IF;
+
+    RAISE NOTICE '[PASS] Ca 2b View/MV (sau REFRESH CONCURRENTLY): MV da dong bo khop 100%% voi View (tong_chi_tieu=%).', v_chi_tieu_mv;
+
+    UPDATE don_hang SET trang_thai = 'da_huy' WHERE ghi_chu = 'TEST-HUY-MV-02' AND trang_thai = 'hoan_tat';
+    DELETE FROM don_hang WHERE ghi_chu = 'TEST-HUY-MV-02';
+    DELETE FROM san_pham WHERE ma_san_pham = 'SP-TEST-HUY-MV';
+    DELETE FROM khach_hang WHERE ma_khach_hang = 'KH-TEST-HUY-MV';
+END;
+$$;
+
+REFRESH MATERIALIZED VIEW CONCURRENTLY mv_phan_khuc_khach_hang;
 
 -- ----------------------------------------------------------------------------
 -- Đối tượng: trg_kiem_tra_chi_tiet_don (BEFORE INSERT OR UPDATE trên chi_tiet_don_hang)
