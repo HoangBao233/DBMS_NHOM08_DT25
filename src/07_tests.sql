@@ -13,6 +13,8 @@
 --     mức top-level (không nằm trong transaction block).
 -- ============================================================================
 
+SET client_encoding = 'UTF8';
+
 -- 1. Kiểm thử Thủ tục (Bảo, Huy)
 -- ----------------------------------------------------------------------------
 -- Đối tượng: sp_lam_moi_bao_cao (PROCEDURE - R10, R11)
@@ -631,58 +633,6 @@ END;
 $$;
 
 -- ----------------------------------------------------------------------------
--- Đối tượng: v_doanh_thu_thang & mv_doanh_thu_thang (Cặp View/MV 1 - R10)
--- Tác giả: Bhling Trường
--- Ca kiểm thử đối soát:
---   - Lệnh chạy: So sánh tổng số dòng, tổng doanh thu giữa v_doanh_thu_thang và
---     mv_doanh_thu_thang; kiểm tra tồn tại UNIQUE INDEX ux_doanh_thu_thang.
---   - Kết quả mong đợi: Số dòng và tổng doanh thu hai bên bằng nhau tuyệt đối;
---     ux_doanh_thu_thang tồn tại là UNIQUE INDEX trên mv_doanh_thu_thang.
---   - Kết quả thực tế: [PASS] Doi soat Cap 1 (v_doanh_thu_thang vs mv_doanh_thu_thang): 350 dong, tong doanh thu = 566447000000.00, ux_doanh_thu_thang hop le.
--- ----------------------------------------------------------------------------
-DO $$
-DECLARE
-    v_dong_view BIGINT;
-    v_dong_mv   BIGINT;
-    v_dt_view   NUMERIC(18, 2);
-    v_dt_mv     NUMERIC(18, 2);
-    v_co_ux     BOOLEAN;
-BEGIN
-    SELECT COUNT(*), COALESCE(SUM(tong_doanh_thu), 0)
-    INTO v_dong_view, v_dt_view
-    FROM v_doanh_thu_thang;
-
-    SELECT COUNT(*), COALESCE(SUM(tong_doanh_thu), 0)
-    INTO v_dong_mv, v_dt_mv
-    FROM mv_doanh_thu_thang;
-
-    IF v_dong_view = 0 OR v_dong_view <> v_dong_mv OR v_dt_view <> v_dt_mv THEN
-        RAISE EXCEPTION '[FAIL] Doi soat v_doanh_thu_thang vs mv_doanh_thu_thang lech: view(%, %), mv(%, %).',
-            v_dong_view, v_dt_view, v_dong_mv, v_dt_mv;
-    END IF;
-
-    SELECT EXISTS (
-        SELECT 1
-        FROM pg_indexes
-        WHERE schemaname = 'public'
-          AND tablename = 'mv_doanh_thu_thang'
-          AND indexname = 'ux_doanh_thu_thang'
-          AND indexdef ILIKE 'CREATE UNIQUE INDEX%'
-          AND indexdef NOT ILIKE '% WHERE %'
-    ) INTO v_co_ux;
-
-    IF NOT v_co_ux THEN
-        RAISE EXCEPTION '[FAIL] Khong tim thay UNIQUE INDEX hop le ux_doanh_thu_thang cho REFRESH CONCURRENTLY.';
-    END IF;
-
-    RAISE NOTICE '[PASS] Doi soat Cap 1 (v_doanh_thu_thang vs mv_doanh_thu_thang): % dong, tong doanh thu = %, ux_doanh_thu_thang hop le.',
-        v_dong_mv, v_dt_mv;
-END;
-$$;
-
--- 3. Kiểm thử Trigger (Tấn, Duy)
-
--- ----------------------------------------------------------------------------
 -- Đối tượng: fn_top_san_pham_theo_chi_nhanh (FUNCTION RETURNS TABLE, STABLE)
 -- Tác giả: Tài
 -- Ca kiểm thử 1 (Hợp lệ):
@@ -794,6 +744,58 @@ BEGIN
     IF NOT v_bi_chan THEN
         RAISE EXCEPTION '[FAIL] Ca 2c: Ham khong chan chi_nhanh_id khong ton tai.';
     END IF;
+END;
+$$;
+
+-- 3. Kiểm thử đối soát View thường & Materialized View (Trường, Tài, Huy)
+
+-- ----------------------------------------------------------------------------
+-- Đối tượng: v_doanh_thu_thang & mv_doanh_thu_thang (Cặp View/MV 1 - R10)
+-- Tác giả: Bhling Trường
+-- Ca kiểm thử đối soát:
+--   - Lệnh chạy: So sánh tổng số dòng, tổng doanh thu giữa v_doanh_thu_thang và
+--     mv_doanh_thu_thang; kiểm tra tồn tại UNIQUE INDEX ux_doanh_thu_thang.
+--   - Kết quả mong đợi: Số dòng và tổng doanh thu hai bên bằng nhau tuyệt đối;
+--     ux_doanh_thu_thang tồn tại là UNIQUE INDEX trên mv_doanh_thu_thang.
+--   - Kết quả thực tế: [PASS] Doi soat Cap 1 (v_doanh_thu_thang vs mv_doanh_thu_thang): 350 dong, tong doanh thu = 566447000000.00, ux_doanh_thu_thang hop le.
+-- ----------------------------------------------------------------------------
+DO $$
+DECLARE
+    v_dong_view BIGINT;
+    v_dong_mv   BIGINT;
+    v_dt_view   NUMERIC(18, 2);
+    v_dt_mv     NUMERIC(18, 2);
+    v_co_ux     BOOLEAN;
+BEGIN
+    SELECT COUNT(*), COALESCE(SUM(tong_doanh_thu), 0)
+    INTO v_dong_view, v_dt_view
+    FROM v_doanh_thu_thang;
+
+    SELECT COUNT(*), COALESCE(SUM(tong_doanh_thu), 0)
+    INTO v_dong_mv, v_dt_mv
+    FROM mv_doanh_thu_thang;
+
+    IF v_dong_view = 0 OR v_dong_view <> v_dong_mv OR v_dt_view <> v_dt_mv THEN
+        RAISE EXCEPTION '[FAIL] Doi soat v_doanh_thu_thang vs mv_doanh_thu_thang lech: view(%, %), mv(%, %).',
+            v_dong_view, v_dt_view, v_dong_mv, v_dt_mv;
+    END IF;
+
+    SELECT EXISTS (
+        SELECT 1
+        FROM pg_indexes
+        WHERE schemaname = 'public'
+          AND tablename = 'mv_doanh_thu_thang'
+          AND indexname = 'ux_doanh_thu_thang'
+          AND indexdef ILIKE 'CREATE UNIQUE INDEX%'
+          AND indexdef NOT ILIKE '% WHERE %'
+    ) INTO v_co_ux;
+
+    IF NOT v_co_ux THEN
+        RAISE EXCEPTION '[FAIL] Khong tim thay UNIQUE INDEX hop le ux_doanh_thu_thang cho REFRESH CONCURRENTLY.';
+    END IF;
+
+    RAISE NOTICE '[PASS] Doi soat Cap 1 (v_doanh_thu_thang vs mv_doanh_thu_thang): % dong, tong doanh thu = %, ux_doanh_thu_thang hop le.',
+        v_dong_mv, v_dt_mv;
 END;
 $$;
 
@@ -1017,6 +1019,8 @@ END;
 $$;
 
 REFRESH MATERIALIZED VIEW CONCURRENTLY mv_phan_khuc_khach_hang;
+
+-- 4. Kiểm thử Trigger (Tấn, Duy)
 
 -- ----------------------------------------------------------------------------
 -- Đối tượng: trg_kiem_tra_chi_tiet_don (BEFORE INSERT OR UPDATE trên chi_tiet_don_hang)
@@ -1485,5 +1489,4 @@ BEGIN
 END;
 $$;
 
--- TODO (Duy - Bước 4): Sau khi các thành viên hoàn tất 03, 04, 05, tổng hợp toàn bộ ca kiểm thử vào tệp này và chạy tuần tự 01 -> 07 trên CSDL trống.
--- 4. Benchmark View thường vs Materialized View (Khanh)
+-- 5. Benchmark View thường vs Materialized View (Khanh)

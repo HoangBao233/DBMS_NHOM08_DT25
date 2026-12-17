@@ -11,6 +11,8 @@
 --   -- Mo ta: ...
 -- ============================================================================
 
+SET client_encoding = 'UTF8';
+
 -- ----------------------------------------------------------------------------
 -- Trigger 1: trg_kiem_tra_chi_tiet_don (BEFORE INSERT OR UPDATE)
 -- Lưu ý phối hợp: Trigger này CHỈ kiểm tra tính hợp lệ (R5), KHÔNG trừ

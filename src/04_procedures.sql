@@ -15,6 +15,8 @@
 -- bên trong transaction block hoặc khối BEGIN ... EXCEPTION.
 -- ============================================================================
 
+SET client_encoding = 'UTF8';
+
 -- ============================================================================
 -- Thủ tục 1 (Bảo): sp_lam_moi_bao_cao
 -- Trọng tâm DT25 (R10, R11):
