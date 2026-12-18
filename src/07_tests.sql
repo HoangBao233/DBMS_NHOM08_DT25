@@ -1489,4 +1489,192 @@ BEGIN
 END;
 $$;
 
--- 5. Benchmark View thường vs Materialized View (Khanh)
+-- ----------------------------------------------------------------------------
+-- Đối tượng: 3 cặp View thường và Materialized View (R10, R11, R12)
+-- Tác giả: Lê Quang Khanh
+-- Mục đích: Đo lường và so sánh hiệu năng truy vấn giữa View thường
+-- và Materialized View trên cùng một tập dữ liệu.
+-- Công cụ đo: EXPLAIN (ANALYZE, BUFFERS).
+-- Kết quả mong đợi: Materialized View có thời gian thực thi thấp hơn
+-- View thường, dữ liệu được đồng bộ sau khi làm mới.
+-- ----------------------------------------------------------------------------
+
+-- 4.1. Kiểm tra quy mô dữ liệu
+
+SELECT 'don_hang' AS ten_bang, COUNT(*) AS so_dong
+FROM don_hang
+UNION ALL
+SELECT 'chi_tiet_don_hang', COUNT(*)
+FROM chi_tiet_don_hang
+UNION ALL
+SELECT 'khach_hang', COUNT(*)
+FROM khach_hang
+UNION ALL
+SELECT 'san_pham', COUNT(*)
+FROM san_pham;
+
+
+-- 4.2. Chuẩn bị dữ liệu trước khi Benchmark
+
+CALL sp_lam_moi_bao_cao();
+
+ANALYZE;
+
+
+-- 4.3. Benchmark cặp View/MV doanh thu theo tháng
+
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT * FROM v_doanh_thu_thang;
+
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT * FROM mv_doanh_thu_thang;
+
+
+-- 4.4. Benchmark cặp View/MV hiệu suất sản phẩm
+
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT * FROM v_hieu_suat_san_pham;
+
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT * FROM mv_hieu_suat_san_pham;
+
+
+-- 4.5. Benchmark cặp View/MV phân khúc khách hàng
+
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT * FROM v_phan_khuc_khach_hang;
+
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT * FROM mv_phan_khuc_khach_hang;
+
+
+-- 4.6. Đo lường hiệu năng trung bình qua 5 lần thực thi
+
+DROP TABLE IF EXISTS pg_temp.ket_qua_benchmark;
+
+CREATE TEMP TABLE ket_qua_benchmark (
+    ten_bao_cao TEXT,
+    loai_view TEXT,
+    lan_do INTEGER,
+    thoi_gian_lap_ke_hoach_ms NUMERIC,
+    thoi_gian_thuc_thi_ms NUMERIC
+);
+
+DO $$
+DECLARE
+    v_rec RECORD;
+    v_plan JSON;
+    v_lan INTEGER;
+BEGIN
+    FOR v_rec IN
+        SELECT *
+        FROM (
+            VALUES
+                ('Doanh thu theo thang', 'VIEW', 'v_doanh_thu_thang'),
+                ('Doanh thu theo thang', 'MV', 'mv_doanh_thu_thang'),
+                ('Hieu suat san pham', 'VIEW', 'v_hieu_suat_san_pham'),
+                ('Hieu suat san pham', 'MV', 'mv_hieu_suat_san_pham'),
+                ('Phan khuc khach hang', 'VIEW', 'v_phan_khuc_khach_hang'),
+                ('Phan khuc khach hang', 'MV', 'mv_phan_khuc_khach_hang')
+        ) AS ds(ten_bao_cao, loai_view, ten_view)
+    LOOP
+        EXECUTE format(
+            'EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+             SELECT * FROM %I',
+            v_rec.ten_view
+        ) INTO v_plan;
+    END LOOP;
+
+    FOR v_lan IN 1..5 LOOP
+        FOR v_rec IN
+            SELECT *
+            FROM (
+                VALUES
+                    ('Doanh thu theo thang', 'VIEW', 'v_doanh_thu_thang'),
+                    ('Doanh thu theo thang', 'MV', 'mv_doanh_thu_thang'),
+                    ('Hieu suat san pham', 'VIEW', 'v_hieu_suat_san_pham'),
+                    ('Hieu suat san pham', 'MV', 'mv_hieu_suat_san_pham'),
+                    ('Phan khuc khach hang', 'VIEW', 'v_phan_khuc_khach_hang'),
+                    ('Phan khuc khach hang', 'MV', 'mv_phan_khuc_khach_hang')
+            ) AS ds(ten_bao_cao, loai_view, ten_view)
+        LOOP
+            EXECUTE format(
+                'EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+                 SELECT * FROM %I',
+                v_rec.ten_view
+            ) INTO v_plan;
+
+            INSERT INTO ket_qua_benchmark
+            VALUES (
+                v_rec.ten_bao_cao,
+                v_rec.loai_view,
+                v_lan,
+                (v_plan -> 0 ->> 'Planning Time')::NUMERIC,
+                (v_plan -> 0 ->> 'Execution Time')::NUMERIC
+            );
+        END LOOP;
+    END LOOP;
+
+    RAISE NOTICE 'Hoan tat Benchmark: 3 cap View/MV, 5 lan do moi doi tuong.';
+END;
+$$;
+
+
+-- 4.7. Hiển thị kết quả chi tiết của từng lần đo
+
+SELECT *
+FROM ket_qua_benchmark
+ORDER BY ten_bao_cao, loai_view, lan_do;
+
+
+-- 4.8. Tổng hợp kết quả và tính mức tăng tốc
+
+WITH tong_hop AS (
+    SELECT
+        ten_bao_cao,
+        AVG(thoi_gian_thuc_thi_ms)
+            FILTER (WHERE loai_view = 'VIEW') AS view_ms,
+        AVG(thoi_gian_thuc_thi_ms)
+            FILTER (WHERE loai_view = 'MV') AS mv_ms
+    FROM ket_qua_benchmark
+    GROUP BY ten_bao_cao
+)
+SELECT
+    ten_bao_cao,
+    ROUND(view_ms, 3) AS view_trung_binh_ms,
+    ROUND(mv_ms, 3) AS mv_trung_binh_ms,
+    ROUND(view_ms / NULLIF(mv_ms, 0), 2) AS muc_tang_toc,
+    ROUND(
+        (view_ms - mv_ms) / NULLIF(view_ms, 0) * 100,
+        2
+    ) AS ty_le_giam_thoi_gian_pct
+FROM tong_hop
+ORDER BY ten_bao_cao;
+
+
+-- 4.9. Đo thời gian làm mới Materialized View
+
+CALL sp_lam_moi_bao_cao();
+
+SELECT DISTINCT ON (ten_mv)
+    ten_mv,
+    thoi_diem_bat_dau,
+    thoi_diem_ket_thuc,
+    thoi_gian_ms,
+    so_dong,
+    trang_thai
+FROM nhat_ky_lam_moi_mv
+WHERE ten_mv IN (
+    'mv_doanh_thu_thang',
+    'mv_hieu_suat_san_pham',
+    'mv_phan_khuc_khach_hang'
+)
+ORDER BY ten_mv, thoi_diem_bat_dau DESC;
+
+
+-- 4.10. Dọn bảng tạm sau khi Benchmark
+
+DROP TABLE ket_qua_benchmark;
+
+-- Kết quả thực tế: Bổ sung sau khi chạy Benchmark trên PostgreSQL 18.
+-- Khuyến nghị tần suất làm mới: Bổ sung dựa trên kết quả thực nghiệm.
